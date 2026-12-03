@@ -26,7 +26,10 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm install
+        run: |
+          # Remove macOS-specific lockfile entries that break Linux builds
+          rm -f package-lock.json
+          npm install
 
       - name: Build web app
         run: npm run build
