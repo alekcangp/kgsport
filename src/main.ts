@@ -1,6 +1,9 @@
+import './polyfills';
 import './styles.css';
-import 'maplibre-gl/dist/maplibre-gl.css';
-import type { Map as MapLibreMap, Marker } from 'maplibre-gl';
+// maplibre-gl CSS imported conditionally via native-map.ts or browser build
+import type { Map as MapLibreMap } from 'maplibre-gl';
+import type { Marker } from 'maplibre-gl';
+import './native-map'; // Native map adapter (used when window.KgsMap present)
 import QRCode from 'qrcode';
 import type { Track } from './types';
 import { lineString, nearestPointOnLine } from '@turf/turf';
@@ -14,8 +17,21 @@ registerSW({ immediate: true });
 
 let maplibrePromise: Promise<typeof import('maplibre-gl')> | null = null;
 function loadMaplibre() {
+  // If KgsMap bridge is present (native APK mode with MapView),
+  // use the native adapter instead of maplibre-gl
+  if ((window as Window & { KgsMap?: unknown }).KgsMap) {
+    // Native mode: native map is initialized via MainActivity's MapView
+    // The KgsMap bridge provides API access; return a no-op promise
+    maplibrePromise ??= Promise.resolve({} as typeof import('maplibre-gl'));
+    return maplibrePromise;
+  }
+  
   maplibrePromise ??= import('maplibre-gl').then((module) => {
-    module.setWorkerUrl('./maplibre-gl-worker.mjs');
+    // Worker в обоих вариантах (maplibre 6 и 5) — собранный под Chromium 66
+    // IIFE-файл из public/: встроенный воркер maplibre использует современный
+    // синтаксис и на Android 9 падает.
+    const setWorkerUrl = (module as unknown as { setWorkerUrl?: (url: string) => void }).setWorkerUrl;
+    setWorkerUrl?.('./maplibre-gl-worker.mjs');
     return module;
   });
   return maplibrePromise;
@@ -36,6 +52,7 @@ let profileBase: HTMLCanvasElement | null = null;
 const logoMotionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
 let sunClockTimer: ReturnType<typeof setInterval> | null = null;
 let lastTemperature: number | null = null;
+let mapLoadTimer: number | null = null;
 
 // Dev-предпросмотр времени суток: ?hour=6.5 (фиксированный час) или ?cycle (полный цикл за ~24с).
 const sunPreviewParams = new URLSearchParams(window.location.search);
@@ -102,6 +119,8 @@ const UI_ICONS = {
   tiltUp: '<path d="M4 20h16"/><path d="M12 17V6"/><path d="m8 10 4-4 4 4"/>',
   tiltDown: '<path d="M4 4h16"/><path d="M12 7v11"/><path d="m8 14 4 4 4-4"/>',
   compass: '<circle cx="12" cy="12" r="9"/><path d="m15.4 8.6-2.3 5.8-5.1 1 2.3-5.8z" fill="currentColor" stroke="none"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  minus: '<path d="M5 12h14"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M19.07 4.93l-1.41 1.41M6.34 17.66l-1.41 1.41"/>',
   sprout: '<path d="M12 21v-8"/><path d="M12 13c-3.3 0-6-2.7-6-6 3.3 0 6 2.7 6 6z"/><path d="M12 13c3.3 0 6-2.7 6-6-3.3 0-6 2.7-6 6z"/>',
   leaf: '<path d="M5 19c0-8.3 5.7-14 14-14 0 8.3-5.7 14-14 14z"/><path d="M5 19c3.3-4.7 7.3-8 11-9"/>',
@@ -275,10 +294,12 @@ function updateSunByTime() {
     // Горы: у горизонта тёплый оранжевый, в зените холодный синий, ночью тёмно-синий.
     const warmth = isNight ? 0 : 1 - arc;
     const hue = 206 - warmth * 176;
-    const farBase = `hsl(${hue.toFixed(1)} 30% ${(isNight ? 12 : 16 + arc * 6).toFixed(1)}%)`;
-    const nearBase = `hsl(${hue.toFixed(1)} 34% ${(isNight ? 9 : 11 + arc * 5).toFixed(1)}%)`;
-    const farTop = `hsl(${hue.toFixed(1)} 45% 70% / ${isNight ? 0.28 : 0.55})`;
-    const nearTop = `hsl(${hue.toFixed(1)} 42% 84% / ${isNight ? 0.35 : 0.72})`;
+    // Базы заметно темнее фона, вершины светлее и плотнее — иначе силуэты
+    // сливаются с градиентом неба на ТВ-матрицах с низким контрастом.
+    const farBase = `hsl(${hue.toFixed(1)} 30% ${(isNight ? 8 : 10 + arc * 5).toFixed(1)}%)`;
+    const nearBase = `hsl(${hue.toFixed(1)} 34% ${(isNight ? 6 : 7 + arc * 4).toFixed(1)}%)`;
+    const farTop = `hsl(${hue.toFixed(1)} 45% 72% / ${isNight ? 0.32 : 0.7})`;
+    const nearTop = `hsl(${hue.toFixed(1)} 42% 86% / ${isNight ? 0.4 : 0.85})`;
 
     home.style.setProperty('--mount-far-base', farBase);
     home.style.setProperty('--mount-far-top', farTop);
@@ -463,6 +484,7 @@ function scheduleTileWarmup(tracks: Track[]) {
 }
 
 function destroyMap() {
+  if (mapLoadTimer !== null) { window.clearTimeout(mapLoadTimer); mapLoadTimer = null; }
   if (flyRafId !== null) cancelAnimationFrame(flyRafId);
   flyRafId = null;
   isFlying = false;
@@ -562,11 +584,45 @@ function showScreen(screen: 'home' | 'routes') {
 
 let currentTracks: Track[] = [];
 
+/** Уточнённая сложность отдельных трасс: она не всегда совпадает с цифрой категории. */
+const DIFFICULTY_WORD_OVERRIDES: Record<string, string> = {
+  '1A': 'СРЕДНИЙ',
+  '1B': 'БАЗОВЫЙ',
+  '3A': 'ПРОДВИНУТЫЙ',
+  '3B': 'СРЕДНИЙ',
+  '5A': 'ЭКСПЕРТНЫЙ',
+  '5B': 'СРЕДНИЙ',
+};
+
+/** Сложность словами: для трасс из списка выше — явное значение, иначе по цифре категории. */
+function difficultyWord(id: string) {
+  const override = DIFFICULTY_WORD_OVERRIDES[id];
+  if (override) return override;
+  const level = Number.parseInt(id, 10);
+  if (level <= 2) return 'БАЗОВЫЙ';
+  if (level <= 4) return 'СРЕДНИЙ';
+  return 'ЭКСПЕРТНЫЙ';
+}
+
+/** Цветовая маркировка сложности: зелёный — базовая, синий — средняя, янтарный — продвинутая, красный — экспертная. */
+function difficultyLevel(id: string) {
+  const word = difficultyWord(id);
+  if (word === 'БАЗОВЫЙ') return 'easy';
+  if (word === 'СРЕДНИЙ') return 'medium';
+  if (word === 'ПРОДВИНУТЫЙ') return 'advanced';
+  return 'hard';
+}
+
+/** Длина округляется до 500 м: 1,59 → «1,5», 3,15 → «3». */
+function roundedDistanceLabel(distanceKm: number) {
+  return (Math.round(distanceKm * 2) / 2).toLocaleString('ru-RU', { maximumFractionDigits: 1 });
+}
+
 function renderGallery(tracks: Track[]) {
   currentTracks = tracks;
   const viewableTracks = tracks.filter(t => isViewableTrackFile(t.file));
-  const maxDistanceKm = Math.max(0, ...viewableTracks.map(track => track.distanceKm));
   const maxAscentM = Math.max(0, ...viewableTracks.map(track => track.ascentM));
+  const maxDistanceLabel = roundedDistanceLabel(Math.max(0, ...viewableTracks.map(track => track.distanceKm)));
 
   app.innerHTML = `
     <div class="landing-page">
@@ -580,7 +636,7 @@ function renderGallery(tracks: Track[]) {
           </header>
         <div class="hero-section" aria-labelledby="hero-title">
           <div class="hero-copy">
-            <div class="hero-eyebrow"><span class="eyebrow-rule"></span> ЛЫЖНЫЕ МАРШРУТЫ РЯДОМ</div>
+            <div class="hero-eyebrow"><span class="eyebrow-rule"></span> КРОСС-КАНТРИ · ЛЫЖНЫЕ ГОНКИ</div>
             <h1 id="hero-title">ТВОЙ ТЕМП.<br>ТВОЯ <span>ТРАССА.</span></h1>
             <p class="hero-description">Свежий воздух, снег и маршрут под настроение. Изучай трассы «Крутой горки» и выбирай свою.</p>
             <button id="show-routes" class="primary-cta" type="button">Выбрать трассу ${uiIcon('northeast')}</button>
@@ -599,13 +655,13 @@ function renderGallery(tracks: Track[]) {
                   <img class="hero-logo-fallback" src="./og-image.png" alt="" aria-hidden="true">
                 </div>
               </div>
-              <span class="art-coordinate">55°21′N &nbsp; 73°13′E</span>
+              <span class="art-coordinate">55°21′52″N &nbsp; 73°12′59″E</span>
             </div>
           </div>
           <div class="hero-bottom">
             <div class="hero-facts" aria-label="Кратко о трассах">
               <div class="hero-fact"><strong>${viewableTracks.length}</strong><span>МАРШРУТОВ</span></div>
-              <div class="hero-fact"><strong>${maxDistanceKm.toLocaleString('ru-RU', { maximumFractionDigits: 2 })}<i> км</i></strong><span>МАКС. ДЛИНА</span></div>
+              <div class="hero-fact"><strong>${maxDistanceLabel}<i> км</i></strong><span>МАКС. ДЛИНА</span></div>
               <div class="hero-fact"><strong>${maxAscentM}<i> м</i></strong><span>НАБОР ВЫСОТЫ</span></div>
             </div>
             <div class="hero-qr-row">
@@ -615,7 +671,7 @@ function renderGallery(tracks: Track[]) {
               </div>
               <div class="qr-item">
                 <canvas id="android-qr" width="144" height="144" aria-label="QR-код: APK-приложение для Android"></canvas>
-                <span class="qr-caption">APK-файл</span>
+                <span class="qr-caption">Приложение</span>
               </div>
             </div>
           </div>
@@ -633,7 +689,7 @@ function renderGallery(tracks: Track[]) {
               <div><div class="section-eyebrow"><span>01</span> ВЫБИРАЙ И ВЫХОДИ</div><h2 id="routes-title">Маршруты <span>на любой темп</span></h2></div>
               <div class="route-highlights" aria-label="Краткая информация о трассах">
                 <div class="route-highlight"><span>МАРШРУТОВ</span><strong>${viewableTracks.length}</strong></div>
-                <div class="route-highlight"><span>МАКС. ДЛИНА</span><strong>${maxDistanceKm.toLocaleString('ru-RU', { maximumFractionDigits: 2 })} <i>км</i></strong></div>
+                <div class="route-highlight"><span>МАКС. ДЛИНА</span><strong>${maxDistanceLabel} <i>км</i></strong></div>
                 <div class="route-highlight"><span>НАБОР ВЫСОТЫ</span><strong>до ${maxAscentM} <i>м</i></strong></div>
               </div>
             </div>
@@ -661,7 +717,8 @@ function renderGallery(tracks: Track[]) {
     card.className = 'track-card';
     card.tabIndex = 0;
     card.setAttribute('role', 'button');
-    card.setAttribute('aria-label', `${t.name}, ${t.distanceKm} километра, набор высоты ${t.ascentM} метров`);
+    const distanceLabel = roundedDistanceLabel(t.distanceKm);
+    card.setAttribute('aria-label', `${t.name}, примерно ${distanceLabel} км, уровень ${difficultyWord(t.id).toLowerCase()}, набор высоты ${t.ascentM} метров`);
     const trackName = escapeHtml(t.name);
     const trackId = escapeHtml(t.id);
     card.innerHTML = `
@@ -670,9 +727,8 @@ function renderGallery(tracks: Track[]) {
         <span class="track-open">${uiIcon('northeast')}</span>
       </div>
       <div class="track-card-content">
-        <div class="track-title-row"><h3>${trackName}</h3></div>
-        <div class="track-distance"><strong>${t.distanceKm.toLocaleString('ru-RU', { maximumFractionDigits: 2 })}</strong><span>км</span></div>
-        <div class="track-card-bottom"><span class="distance-label">ПРОТЯЖЁННОСТЬ МАРШРУТА</span><span class="track-ascent">${uiIcon('northeast')} ${t.ascentM} м <i>набор высоты</i></span></div>
+        <div class="track-title-row"><h3>${trackName} <span class="track-length">~ ${distanceLabel} км</span></h3></div>
+        <div class="track-card-bottom"><span class="track-difficulty">УРОВЕНЬ <strong class="difficulty-${difficultyLevel(t.id)}">${difficultyWord(t.id)}</strong></span><span class="track-ascent">${uiIcon('northeast')} ${t.ascentM} м <i>набор высоты</i></span></div>
       </div>`;
     const openTrack = () => showViewer(t);
     card.addEventListener('click', openTrack);
@@ -686,6 +742,24 @@ function renderGallery(tracks: Track[]) {
   }
   renderQr(document.getElementById('site-qr') as HTMLCanvasElement, SITE_URL);
   renderQr(document.getElementById('android-qr') as HTMLCanvasElement, ANDROID_URL);
+  attachQrTrigger('site-qr', () => openQrPopup({
+    eyebrow: 'ВЕБ-САЙТ',
+    title: 'Открыть на телефоне',
+    subtitle: SITE_URL.replace(/^https?:\/\//, '').replace(/\/$/, ''),
+    url: SITE_URL,
+    hint: 'Наведите камеру телефона — сайт откроется в браузере',
+  }));
+  attachQrTrigger('android-qr', () => openQrPopup({
+    eyebrow: 'ПРИЛОЖЕНИЕ ДЛЯ ANDROID',
+    title: 'Установить на смартфон',
+    subtitle: `Android · APK ${APK_SIZE_LABEL}`,
+    url: ANDROID_URL,
+    // В APK скачивать нечего: там уже установленное приложение, нужен только код.
+    download: !IS_TV_APK,
+    hint: IS_TV_APK
+      ? 'Отсканируйте код телефоном, чтобы открыть страницу загрузки APK'
+      : 'Отсканируйте код телефоном или скачайте APK и откройте его на смартфоне',
+  }));
 
   // Экран мог быть пересоздан (например, возврат с карты трассы). Восстанавливаем
   // актуальное положение/цвет солнца и гор, показываем часы и последнюю температуру.
@@ -736,6 +810,93 @@ async function drawThumbnail(t: Track) {
   coords.forEach((c, i) => { const x = sx(c[0]), y = sy(c[1]); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
   ctx.stroke();
 }
+/** Тексты плашки «карта не показалась» — держим рядом, чтобы править в одном месте. */
+const MAP_FALLBACK_TEXT = {
+  noWebgl: {
+    title: 'Карта недоступна',
+    text: 'В этом браузере нет WebGL — 3D-карту показать нельзя. Включите аппаратное ускорение в настройках браузера или откройте сайт в другом браузере. Профиль высот и данные маршрута работают.',
+    details: 'WebGL2: нет · WebGL1: нет',
+  },
+  gpu: {
+    title: 'Карта не запустилась',
+    text: 'Видеокарта или браузер не поддерживают WebGL — библиотека карт без него не работает. Профиль высот и данные маршрута работают.',
+    details: 'Ошибка: GPUInitializationError',
+  },
+  mapError: {
+    title: 'Не удалось загрузить карту',
+    text: 'Проверьте подключение к интернету. Если карта не появится, профиль высот и данные маршрута всё равно доступны.',
+  },
+  timeout: {
+    title: 'Карта не загрузилась за 10 секунд',
+    text: 'Обычно это значит, что нет связи с сервером снимков или видеоускорение недоступно. Попробуйте открыть трассу ещё раз; профиль высот работает.',
+  },
+  trackError: {
+    title: 'Не удалось загрузить маршрут',
+    text: 'Вернитесь к списку трасс и попробуйте ещё раз.',
+  },
+} as const;
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message || error.name;
+  if (typeof error === 'string') return error;
+  return String(error);
+}
+
+let webglSupport: { webgl2: boolean; webgl1: boolean } | null = null;
+
+/** Проба WebGL на одноразовом canvas: результат кешируется на всю сессию. */
+function detectWebgl(): { webgl2: boolean; webgl1: boolean } {
+  if (webglSupport) return webglSupport;
+  const support = { webgl2: false, webgl1: false };
+  try {
+    const canvas = document.createElement('canvas');
+    support.webgl2 = !!(window.WebGL2RenderingContext && canvas.getContext('webgl2'));
+    support.webgl1 = !!(canvas.getContext('webgl') || canvas.getContext('experimental-webgl'));
+  } catch {
+    // Проба не удалась — считаем, что WebGL нет.
+  }
+  webglSupport = support;
+  return support;
+}
+
+/**
+ * Плашка внутри области карты: шапка, профиль и кнопки остаются рабочими,
+ * а вместо пустого тёмного прямоугольника видна причина.
+ */
+function showMapFallback(title: string, text: string, details?: string) {
+  const container = document.getElementById('map');
+  if (!container) return;
+  let card = container.querySelector<HTMLElement>('.map-fallback');
+  if (!card) {
+    card = document.createElement('div');
+    card.className = 'map-fallback';
+    card.setAttribute('role', 'alert');
+    const heading = document.createElement('strong');
+    heading.className = 'map-fallback-title';
+    const body = document.createElement('p');
+    body.className = 'map-fallback-text';
+    const note = document.createElement('p');
+    note.className = 'map-fallback-details';
+    card.appendChild(heading);
+    card.appendChild(body);
+    card.appendChild(note);
+    container.appendChild(card);
+  }
+  const headingEl = card.querySelector<HTMLElement>('.map-fallback-title');
+  const bodyEl = card.querySelector<HTMLElement>('.map-fallback-text');
+  const noteEl = card.querySelector<HTMLElement>('.map-fallback-details');
+  if (headingEl) headingEl.textContent = title;
+  if (bodyEl) bodyEl.textContent = text;
+  if (noteEl) {
+    noteEl.textContent = details ?? '';
+    noteEl.hidden = !details;
+  }
+}
+
+function hideMapFallback() {
+  document.getElementById('map')?.querySelector('.map-fallback')?.remove();
+}
+
 function showViewer(t: Track) {  const requestId = ++viewerRequestId;
   homeVideo = null;
   setThemeColor(ROUTES_THEME_COLOR);
@@ -755,10 +916,10 @@ function showViewer(t: Track) {  const requestId = ++viewerRequestId;
         </div>
         <div class="map-actions"><button id="locate" class="map-action map-action-icon" type="button" aria-label="Моё местоположение" aria-pressed="false" title="Моё местоположение">${uiIcon('locate')}</button><button id="cruise" class="map-action map-action-primary" type="button">${uiIcon('play')} Круиз</button><button id="download" class="map-action" type="button">${uiIcon('down')} ${fileFormat}</button></div>
       </header>
-      <div id="map" class="track-map"><p id="map-status" class="map-status" role="status" hidden></p><p id="geo-status" class="geo-status" role="status" aria-live="polite" hidden></p><div class="map-orient" role="group" aria-label="Вид карты"><button id="view-up" class="map-orient-btn map-orient-up" type="button" aria-label="Наклонить выше" title="Наклонить выше">${uiIcon('tiltUp')}</button><button id="view-left" class="map-orient-btn map-orient-left" type="button" aria-label="Повернуть влево" title="Повернуть влево">${uiIcon('rotateLeft')}</button><button id="view-reset" class="map-orient-btn map-orient-center" type="button" aria-label="Сбросить вид" title="Сбросить вид">${uiIcon('compass')}</button><button id="view-right" class="map-orient-btn map-orient-right" type="button" aria-label="Повернуть вправо" title="Повернуть вправо">${uiIcon('rotateRight')}</button><button id="view-down" class="map-orient-btn map-orient-down" type="button" aria-label="Наклонить ниже" title="Наклонить ниже">${uiIcon('tiltDown')}</button></div></div>
+      <div id="map" class="track-map" tabindex="0" aria-label="Карта маршрута"><p id="map-status" class="map-status" role="status" hidden></p><p id="geo-status" class="geo-status" role="status" aria-live="polite" hidden></p><div class="map-orient" role="group" aria-label="Вид карты"><button id="zoom-in" class="map-orient-btn map-orient-zoom-in" type="button" aria-label="Приблизить" title="Приблизить">${uiIcon('plus')}</button><button id="zoom-out" class="map-orient-btn map-orient-zoom-out" type="button" aria-label="Отдалить" title="Отдалить">${uiIcon('minus')}</button><button id="view-up" class="map-orient-btn map-orient-up" type="button" aria-label="Наклонить выше" title="Наклонить выше">${uiIcon('tiltUp')}</button><button id="view-left" class="map-orient-btn map-orient-left" type="button" aria-label="Повернуть влево" title="Повернуть влево">${uiIcon('rotateLeft')}</button><button id="view-reset" class="map-orient-btn map-orient-center" type="button" aria-label="Сбросить вид" title="Сбросить вид">${uiIcon('compass')}</button><button id="view-right" class="map-orient-btn map-orient-right" type="button" aria-label="Повернуть вправо" title="Повернуть вправо">${uiIcon('rotateRight')}</button><button id="view-down" class="map-orient-btn map-orient-down" type="button" aria-label="Наклонить ниже" title="Наклонить ниже">${uiIcon('tiltDown')}</button></div></div>
       <section class="profile-panel" aria-label="Профиль высот маршрута">
         <div class="profile-heading"><strong>ПРОФИЛЬ ВЫСОТ</strong><span>Нажмите на график или трек, чтобы выбрать точку</span></div>
-        <canvas id="profile" class="profile-canvas" tabindex="0" aria-label="Профиль высот: стрелки меняют положение метки"></canvas>
+        <canvas id="profile" class="profile-canvas" tabindex="0" aria-label="Профиль высот: влево-вправо двигают метку, вверх — на карту"></canvas>
         <p id="profile-note" class="profile-note" role="status" hidden>Высоты для этого маршрута недоступны</p>
       </section>
     </div>`;
@@ -774,11 +935,12 @@ function showViewer(t: Track) {  const requestId = ++viewerRequestId;
   locateButton.disabled = true;
   locateButton.addEventListener('click', () => locateToggle?.());
   document.getElementById('download')!.addEventListener('click', () => openDownloadPopup(t));
+  // Пульт: пока фокус на карте, стрелки панорамируют; Enter уводит в шапку.
+  document.getElementById('map')?.focus({ preventScroll: true });
   void initViewer(t, requestId).catch((error: unknown) => {
     if (requestId !== viewerRequestId) return;
-    const mapContainer = document.getElementById('map');
-    if (mapContainer) mapContainer.textContent = 'Не удалось загрузить маршрут. Вернитесь к списку трасс и попробуйте ещё раз.';
     console.error('Track loading error:', error);
+    showMapFallback(MAP_FALLBACK_TEXT.trackError.title, MAP_FALLBACK_TEXT.trackError.text, `Ошибка: ${errorText(error)}`);
   });
 }
 
@@ -829,9 +991,24 @@ async function initViewer(t: Track, requestId: number) {
   const minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
   const minLat = Math.min(...lats), maxLat = Math.max(...lats);
   const pad = 0.05;
-  const map = new maplibre.Map({
+  const glSupport = detectWebgl();
+  if (!glSupport.webgl2 && !glSupport.webgl1) {
+    showMapFallback(MAP_FALLBACK_TEXT.noWebgl.title, MAP_FALLBACK_TEXT.noWebgl.text, MAP_FALLBACK_TEXT.noWebgl.details);
+    return;
+  }
+
+  let map: MapLibreMap;
+  try {
+    map = new maplibre.Map({
     container: 'map',
-    maxTileCacheSize: 512,
+    // Малый кэш тайлов, без кросс-фейда: на ТВ большой кэш (512 тайлов)
+    // выбивал текстуры из памяти, и карта при перемещении мигала.
+    maxTileCacheSize: 96,
+    maxTileCacheZoomLevels: 2,
+    refreshExpiredTiles: false,
+    fadeDuration: 0,
+    renderWorldCopies: false,
+    canvasContextAttributes: { antialias: false, powerPreference: 'high-performance' },
     style: {
       version: 8,
       sources: {
@@ -850,7 +1027,7 @@ async function initViewer(t: Track, requestId: number) {
           attribution: 'Terrain © Mapzen, AWS Open Data',
         }
       },
-      layers: [{ id: 'esri-layer', type: 'raster', source: 'esri' }],
+      layers: [{ id: 'esri-layer', type: 'raster', source: 'esri', paint: { 'raster-fade-duration': 0 } }],
       terrain: { source: 'terrain', exaggeration: 1.5 }
     },
     center: [coords[0][0], coords[0][1]],
@@ -862,8 +1039,44 @@ async function initViewer(t: Track, requestId: number) {
     minPitch: 0,
     maxPitch: 60,
     maxBounds: [[minLng - pad, minLat - pad], [maxLng + pad, maxLat + pad]]
-  });
+    });
+  } catch (error) {
+    console.error('Map creation error:', error);
+    const name = error instanceof Error ? error.name : '';
+    if (name === 'GPUInitializationError') {
+      showMapFallback(MAP_FALLBACK_TEXT.gpu.title, MAP_FALLBACK_TEXT.gpu.text, MAP_FALLBACK_TEXT.gpu.details);
+    } else {
+      showMapFallback(MAP_FALLBACK_TEXT.trackError.title, MAP_FALLBACK_TEXT.trackError.text, `Ошибка: ${errorText(error)}`);
+    }
+    return;
+  }
   currentMap = map;
+
+  // Пока стиль не загрузился, любая ошибка карты означает пустой экран — показываем
+  // причину. После успешного load карта работает, и ошибки тайлов идут только в консоль.
+  let mapLoaded = false;
+  let mapFallbackKind: 'error' | 'timeout' | null = null;
+  map.on('error', (event: unknown) => {
+    console.error('Map error:', event);
+    const original = (event as { error?: unknown })?.error;
+    if (mapLoaded || mapFallbackKind !== null) return;
+    mapFallbackKind = 'error';
+    const message = original ? errorText(original) : '';
+    showMapFallback(MAP_FALLBACK_TEXT.mapError.title, MAP_FALLBACK_TEXT.mapError.text, message ? `Ошибка: ${message}` : undefined);
+  });
+  map.once('load', () => {
+    mapLoaded = true;
+    if (mapLoadTimer !== null) { window.clearTimeout(mapLoadTimer); mapLoadTimer = null; }
+    if (mapFallbackKind === 'timeout') { hideMapFallback(); mapFallbackKind = null; }
+  });
+  if (mapLoadTimer !== null) window.clearTimeout(mapLoadTimer);
+  mapLoadTimer = window.setTimeout(() => {
+    mapLoadTimer = null;
+    if (mapLoaded || mapFallbackKind !== null) return;
+    mapFallbackKind = 'timeout';
+    showMapFallback(MAP_FALLBACK_TEXT.timeout.title, MAP_FALLBACK_TEXT.timeout.text);
+  }, 10000);
+
   const cruiseButton = document.getElementById('cruise') as HTMLButtonElement;
   const setCruiseState = (active: boolean) => {
     cruiseButton.innerHTML = active ? `${uiIcon('close')} Стоп` : `${uiIcon('play')} Круиз`;
@@ -961,8 +1174,23 @@ async function initViewer(t: Track, requestId: number) {
     });
   };
 
-  type ViewAction = 'left' | 'right' | 'up' | 'down' | 'reset';
+  type ViewAction = 'left' | 'right' | 'up' | 'down' | 'reset' | 'zoomIn' | 'zoomOut';
+  // Кнопки масштаба: меняем только zoom, ориентация и центр остаются как есть.
+  const ZOOM_STEP = 0.75;
+  const zoomStep = (direction: 1 | -1) => {
+    const next = map.getZoom() + direction * ZOOM_STEP;
+    map.easeTo({
+      zoom: Math.min(Math.max(next, map.getMinZoom()), map.getMaxZoom()),
+      duration: 160,
+      essential: true,
+      freezeElevation: true,
+    });
+  };
   const viewStep = (action: ViewAction) => {
+    if (action === 'zoomIn' || action === 'zoomOut') {
+      zoomStep(action === 'zoomIn' ? 1 : -1);
+      return;
+    }
     if (action === 'reset') {
       viewBearing = 0;
       viewPitch = RESET_PITCH;
@@ -978,6 +1206,8 @@ async function initViewer(t: Track, requestId: number) {
     ['view-right', 'right'],
     ['view-up', 'up'],
     ['view-down', 'down'],
+    ['zoom-in', 'zoomIn'],
+    ['zoom-out', 'zoomOut'],
     ['view-reset', 'reset'],
   ];
   for (const [id, action] of viewControls) {
@@ -1205,12 +1435,20 @@ async function initViewer(t: Track, requestId: number) {
   profileCanvas.addEventListener('pointercancel', endPointerSeek);
 
   profileCanvas.addEventListener('keydown', (event) => {
+    // Вверх/вниз уводят фокус с графика (иначе пульт застревал на профиле),
+    // влево/вправо двигают метку.
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const target = document.getElementById(event.key === 'ArrowUp' ? 'map' : 'back');
+      if (target) target.focus({ preventScroll: true });
+      return;
+    }
     if (!dists.length) return;
     const total = dists[dists.length - 1] ?? 0;
     const stepKm = event.shiftKey ? 0.5 : 0.05;
     let next: number | null = null;
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') next = profileDistanceKm - stepKm;
-    else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') next = profileDistanceKm + stepKm;
+    if (event.key === 'ArrowLeft') next = profileDistanceKm - stepKm;
+    else if (event.key === 'ArrowRight') next = profileDistanceKm + stepKm;
     else if (event.key === 'Home') next = 0;
     else if (event.key === 'End') next = total;
     if (next === null) return;
@@ -1410,15 +1648,26 @@ async function initViewer(t: Track, requestId: number) {
   map.on('load', () => {
     const startEl = document.createElement('div');
     startEl.className = 'track-marker start';
-    startEl.textContent = 'С';
-    new maplibre.Marker({ element: startEl, anchor: 'bottom', subpixelPositioning: true })
+    startEl.textContent = '\u0421';
+    const startMarker = new maplibre.Marker({ element: startEl, anchor: 'bottom', subpixelPositioning: true })
       .setLngLat(coords[0] as [number, number]).addTo(map);
 
     const finishEl = document.createElement('div');
     finishEl.className = 'track-marker finish';
-    finishEl.textContent = 'Ф';
-    new maplibre.Marker({ element: finishEl, anchor: 'bottom', subpixelPositioning: true })
+    finishEl.textContent = '\u0424';
+    const finishMarker = new maplibre.Marker({ element: finishEl, anchor: 'bottom', subpixelPositioning: true })
       .setLngLat(coords[coords.length - 1] as [number, number]).addTo(map);
+
+    // Рельеф (DEM) догружается уже после 'load': до этого маркер проецируется на
+    // высоту 0 и «уезжает» вниз относительно драпированной по рельефу линии.
+    // Повторная установка координат заставляет MapLibre пересчитать позицию
+    // по актуальным высотам.
+    const syncTrackMarkers = () => {
+      startMarker.setLngLat(coords[0] as [number, number]);
+      finishMarker.setLngLat(coords[coords.length - 1] as [number, number]);
+    };
+    map.once('idle', syncTrackMarkers);
+    map.on('terrain', syncTrackMarkers);
 
     if (!flyMarker) {
       flyMarker = new maplibre.Marker({ color: OKABE_ITO.orange, subpixelPositioning: true })
@@ -1579,6 +1828,9 @@ function renderProfileBase(w: number, h: number): HTMLCanvasElement | null {
   ctx.strokeStyle = 'rgba(225, 232, 216, .16)';
   ctx.lineWidth = 1;
   const gridIntervals = Math.max(1, Math.min(4, Math.floor((h - 30) / 28)));
+  // На низком профиле (горизонталь телефона) подписи высот не помещаются
+  // между линиями сетки и наезжают на плашку текущей точки.
+  const drawHeightLabels = h >= 64;
   for (let g = 0; g <= gridIntervals; g++) {
     const fraction = g / gridIntervals;
     const gy = fraction * (h - 30) + 10;
@@ -1589,7 +1841,7 @@ function renderProfileBase(w: number, h: number): HTMLCanvasElement | null {
     const val = miny + (1 - fraction) * range;
     ctx.fillStyle = '#bdc7b8';
     ctx.font = '10px sans-serif';
-    ctx.fillText(val.toFixed(0) + ' м', 4, gy - 2);
+    if (drawHeightLabels) ctx.fillText(val.toFixed(0) + ' м', 4, gy - 2);
   }
   // axis X distance
   ctx.fillStyle = '#bdc7b8';
@@ -1746,6 +1998,119 @@ function downloadTrack(file: string) {
   a.remove();
 }
 
+/**
+ * Приложение на ТВ — это тот же сайт: отличаем его по UA-суффиксу KgsTV/2.0
+ * (его добавляет MainActivity) и по нативному мосту KgsTheme.
+ */
+const IS_TV_APK =
+  /KgsTV\/2\.0/.test(navigator.userAgent) ||
+  typeof (window as Window & { KgsTheme?: unknown }).KgsTheme !== 'undefined';
+
+const APK_SIZE_LABEL = '~5 МБ';
+
+type QrPopupOptions = {
+  eyebrow: string;
+  title: string;
+  subtitle: string;
+  url: string;
+  hint: string;
+  /** Кнопка скачивания нужна только на сайте, в APK на ТВ — нет. */
+  download?: boolean;
+};
+
+/** Делает плитку с маленьким QR-кодом кнопкой: по клику открывается крупный код. */
+function attachQrTrigger(id: string, onActivate: () => void) {
+  const item = document.getElementById(id)?.closest<HTMLElement>('.qr-item');
+  if (!item) return;
+  const caption = item.querySelector('.qr-caption')?.textContent ?? 'QR-код';
+  item.tabIndex = 0;
+  item.setAttribute('role', 'button');
+  item.setAttribute('aria-label', `${caption}: открыть QR-код крупнее`);
+  const activate = (event: Event) => {
+    event.preventDefault();
+    onActivate();
+  };
+  item.addEventListener('click', activate);
+  item.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') activate(event);
+  });
+}
+
+/** Попап с крупным QR-кодом: каркас тот же, что у окна скачивания трека. */
+function openQrPopup(options: QrPopupOptions) {
+  closeActiveDownloadPopup?.();
+  const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+  const overlay = document.createElement('div');
+  overlay.id = 'download-popup-overlay';
+  overlay.className = 'download-popup-overlay';
+  overlay.innerHTML = `
+    <section id="download-popup" class="download-popup qr-popup" role="dialog" aria-modal="true" aria-labelledby="download-popup-title">
+      <button id="download-popup-close" class="download-popup-close" type="button" aria-label="Закрыть окно">
+        ${uiIcon('close')}
+      </button>
+      <span class="download-popup-eyebrow">${escapeHtml(options.eyebrow)}</span>
+      <h2 id="download-popup-title" class="download-popup-title">${escapeHtml(options.title)}</h2>
+      <p class="download-popup-track">${escapeHtml(options.subtitle)}</p>
+      <div class="download-popup-qr-frame qr-popup-frame">
+        <canvas id="qr-popup-canvas" width="360" height="360" class="download-popup-qr qr-popup-canvas" aria-label="QR-код: ${escapeHtml(options.subtitle)}"></canvas>
+      </div>
+      ${options.download ? `<button id="download-popup-btn" class="download-popup-button" type="button">${uiIcon('down')} Скачать APK (${APK_SIZE_LABEL})</button>` : ''}
+      <p class="download-popup-hint">${escapeHtml(options.hint)}</p>
+    </section>
+  `;
+
+  document.body.appendChild(overlay);
+
+  QRCode.toCanvas(document.getElementById('qr-popup-canvas') as HTMLCanvasElement, options.url, {
+    width: 360,
+    margin: 3,
+    version: 6,
+    color: { dark: '#10251f', light: '#ffffff' },
+  }, (err) => {
+    if (err) console.error('QR code error:', err);
+  });
+
+  const closeButton = document.getElementById('download-popup-close') as HTMLButtonElement;
+  const downloadButton = document.getElementById('download-popup-btn') as HTMLButtonElement | null;
+  const focusable = downloadButton ? [closeButton, downloadButton] : [closeButton];
+  const onEsc = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closePopup();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+  const closePopup = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onEsc);
+    if (closeActiveDownloadPopup === closePopup) closeActiveDownloadPopup = null;
+    if (previouslyFocused?.isConnected) previouslyFocused.focus();
+  };
+  closeActiveDownloadPopup = closePopup;
+
+  closeButton.addEventListener('click', closePopup);
+  downloadButton?.addEventListener('click', () => {
+    window.location.href = options.url;
+    closePopup();
+  });
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closePopup();
+  });
+  document.addEventListener('keydown', onEsc);
+  closeButton.focus();
+}
+
 function openDownloadPopup(t: Track) {
   // QR скачивания всегда ведёт на публичный сайт, а не на текущий origin (в APK это было бы localhost).
   const downloadUrl = new URL(trackFileUrl(t.file), SITE_URL).href;
@@ -1839,6 +2204,127 @@ async function parseCoords(file: string, text: string): Promise<number[][]> {
   return [];
 }
 
+/**
+ * Управление с пульта. По умолчанию стрелки в WebView просто прокручивают
+ * страницу (из-за этого края уезжали за экран), а на карте не работали вовсе.
+ * Здесь стрелки водят фокус по кнопкам, а на сфокусированной карте — панорамируют.
+ */
+const REMOTE_FOCUSABLE = 'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function remoteFocusables(): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>(REMOTE_FOCUSABLE))
+    .filter((element) => element.offsetWidth > 0 || element.offsetHeight > 0);
+}
+
+function moveRemoteFocus(direction: 'up' | 'down' | 'left' | 'right'): boolean {
+  const items = remoteFocusables();
+  if (!items.length) return false;
+
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || !items.includes(active)) {
+    const centerX = window.innerWidth / 2;
+    const centerY = window.innerHeight / 2;
+    let closest = items[0];
+    let closestDistance = Infinity;
+    for (const item of items) {
+      const rect = item.getBoundingClientRect();
+      const distance = Math.abs(rect.left + rect.width / 2 - centerX) + Math.abs(rect.top + rect.height / 2 - centerY);
+      if (distance < closestDistance) {
+        closestDistance = distance;
+        closest = item;
+      }
+    }
+    closest.focus({ preventScroll: true });
+    return true;
+  }
+
+  const from = active.getBoundingClientRect();
+  const fromX = from.left + from.width / 2;
+  const fromY = from.top + from.height / 2;
+  let best: HTMLElement | null = null;
+  let bestScore = Infinity;
+  for (const item of items) {
+    if (item === active) continue;
+    const rect = item.getBoundingClientRect();
+    const dx = rect.left + rect.width / 2 - fromX;
+    const dy = rect.top + rect.height / 2 - fromY;
+    const forward = direction === 'left' ? -dx : direction === 'right' ? dx : direction === 'up' ? -dy : dy;
+    const sideways = direction === 'left' || direction === 'right' ? Math.abs(dy) : Math.abs(dx);
+    if (forward <= 4) continue;
+    const score = forward + sideways * 2;
+    if (score < bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+  if (!best) return false;
+  best.focus({ preventScroll: true });
+  best.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  return true;
+}
+
+function installRemoteNavigation() {
+  document.addEventListener('keydown', (event) => {
+    if (event.key.indexOf('Arrow') !== 0 || event.altKey || event.ctrlKey || event.metaKey) return;
+    const target = event.target as HTMLElement | null;
+    // На графике высот у стрелок своя роль — двигать метку.
+    if (target && target.closest('#profile')) return;
+    const direction = event.key.slice(5).toLowerCase() as 'up' | 'down' | 'left' | 'right';
+    const map = currentMap;
+    if (map && target && target.id === 'map') {
+      event.preventDefault();
+      const step = Math.max(48, Math.round(Math.min(window.innerWidth, window.innerHeight) * 0.1));
+      const offset: [number, number] =
+        direction === 'left' ? [step, 0]
+          : direction === 'right' ? [-step, 0]
+            : direction === 'up' ? [0, step]
+              : [0, -step];
+      map.panBy(offset, { duration: 0 });
+      return;
+    }
+    // Иначе гасим прокрутку страницы стрелками и водим фокус по элементам.
+    event.preventDefault();
+    if (moveRemoteFocus(direction)) return;
+    // Фокусу идти некуда — прокручиваем страницу, чтобы пульт не «застревал».
+    if (document.body.classList.contains('map-open')) return;
+    if (direction === 'up' || direction === 'down') {
+      const step = Math.round(window.innerHeight * 0.15);
+      window.scrollBy({ top: direction === 'down' ? step : -step, behavior: 'smooth' });
+    }
+  }, true);
+
+  // PageUp/PageDown/Home/End — крупный шаг по странице (если фокус не на графике).
+  document.addEventListener('keydown', (event) => {
+    const key = event.key;
+    if (key !== 'PageDown' && key !== 'PageUp' && key !== 'Home' && key !== 'End') return;
+    const target = event.target as HTMLElement | null;
+    if (target && target.closest('#profile')) return;
+    if (document.body.classList.contains('map-open')) return;
+    event.preventDefault();
+    if (key === 'Home') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (key === 'End') {
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+      return;
+    }
+    const step = Math.round(window.innerHeight * 0.85);
+    window.scrollBy({ top: key === 'PageDown' ? step : -step, behavior: 'smooth' });
+  });
+
+  // Enter/OK на карте уводит фокус в шапку: дальше стрелки водят по кнопкам.
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    if ((document.activeElement as HTMLElement | null)?.id !== 'map') return;
+    const back = document.getElementById('back');
+    if (back) {
+      event.preventDefault();
+      back.focus();
+    }
+  });
+}
+
 async function init() {
   closeActiveDownloadPopup?.();
   document.body.classList.remove('map-open');
@@ -1860,5 +2346,6 @@ async function init() {
   }
 }
 
+installRemoteNavigation();
 void init();
 

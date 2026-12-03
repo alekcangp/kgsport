@@ -5,6 +5,31 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta name="color-scheme" content="dark" />
   <title>СШ "Крутая горка"</title>
+  <!--
+    Полифилы и nomodule-бандл собирает @vitejs/plugin-legacy, поэтому ручных
+    шимов здесь больше нет. Остался только перехват последней ошибки: его
+    читает нативная диагностика APK (MainActivity) на старых WebView.
+  -->
+  <script>
+    (function () {
+      function record(message) {
+        var text = String(message || '');
+        window.__kgLastError = text.length > 400 ? text.slice(0, 400) : text;
+      }
+      window.addEventListener('error', function (event) {
+        var message = (event && (event.message || (event.error && event.error.message))) || '';
+        if (event && event.filename) {
+          var file = String(event.filename).split('/').pop();
+          message += ' @ ' + file + ':' + event.lineno + ':' + event.colno;
+        }
+        record(message);
+      });
+      window.addEventListener('unhandledrejection', function (event) {
+        var reason = event && event.reason;
+        record(reason ? reason.message || String(reason) : '');
+      });
+    })();
+  </script>
   <meta name="description" content="Интерактивная карта лыжной трассы." />
   <meta name="theme-color" content="#102536" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -18,12 +43,12 @@
   <meta property="og:title" content="СШ «Крутая горка»" />
   <meta property="og:description" content="Интерактивная карта лыжной трассы." />
   <meta property="og:image" content="https://alekcangp.github.io/kgsport/og-image.png" />
-  <meta property="og:url" content="https://alekcangp.github.io/kgsport/" />
+  <meta property="og:url" content="https://alecangp.github.io/kgsport/" />
   <meta property="og:type" content="website" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="СШ «Крутая горка»" />
   <meta name="twitter:description" content="Интерактивная карта лыжной трассы." />
-  <meta name="twitter:image" content="https://alekcangp.github.io/kgsport/og-image.png" />
+  <meta name="twitter:image" content="https://alecangp.github.io/kgsport/og-image.png" />
 </head>
 <body>
   <div id="app"></div>
