@@ -21,7 +21,9 @@ export type { Map as MapLibreMap } from 'maplibre-gl';
  * Marker interface compatible with maplibre-gl's Marker type.
  * In native mode, markers are rendered by the Android SDK.
  */
-export type { Marker } from 'maplibre-gl';
+import type { Marker } from 'maplibre-gl';
+
+export type { Marker };
 
 /**
  * Marker options for creating markers on the native map.
@@ -36,7 +38,7 @@ export interface MarkerOptions {
  * In browser mode, this is a no-op (marker creation handled by maplibre-gl).
  * In native APK mode, this is bridged to the native MapView.
  */
-export function createMarker(options: MarkerOptions): Marker | null {
+export function createMarker(_options: MarkerOptions): Marker | null {
   // No-op in browser; native implementation in MainActivity via KgsMap bridge
   return null;
 }
@@ -49,8 +51,7 @@ export function createMarker(options: MarkerOptions): Marker | null {
 export function setCameraPosition(lat: number, lng: number, zoom: number): void {
   // Try KgsMap bridge first (native APK mode)
   if ((window as any).KgsMap) {
-    const result = (window as any).KgsMap.animateTo(lat, lng, zoom);
-    // Could parse result, but keep it simple
+    (window as any).KgsMap.animateTo(lat, lng, zoom);
     return;
   }
   // Fallback: browser mode would use map.setView(lat, lng, zoom)
@@ -134,7 +135,7 @@ export function isStyleLoaded(): Promise<boolean> {
  */
 export function addSource(
   id: string,
-  source: any
+  _source: any
 ): boolean {
   if ((window as any).KgsMap) {
     // Native bridge handles source addition
@@ -152,9 +153,9 @@ export function addSource(
  */
 export function addLayer(
   id: string,
-  type: string,
-  sourceId: string,
-  before?: string
+  _type: string,
+  _sourceId: string,
+  _before?: string
 ): boolean {
   if ((window as any).KgsMap) {
     console.log(`Adding layer ${id} natively`);

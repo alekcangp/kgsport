@@ -754,10 +754,10 @@ function renderGallery(tracks: Track[]) {
     title: 'Установить на смартфон',
     subtitle: `Android · APK ${APK_SIZE_LABEL}`,
     url: ANDROID_URL,
-    // В APK скачивать нечего: там уже установленное приложение, нужен только код.
-    download: !IS_TV_APK,
+    // Кнопка нужна и в браузере, и внутри APK: там она обновляет приложение.
+    download: true,
     hint: IS_TV_APK
-      ? 'Отсканируйте код телефоном, чтобы открыть страницу загрузки APK'
+      ? 'Или скачайте APK на это устройство и установите поверх старой версии'
       : 'Отсканируйте код телефоном или скачайте APK и откройте его на смартфоне',
   }));
 
@@ -2006,7 +2006,7 @@ const IS_TV_APK =
   /KgsTV\/2\.0/.test(navigator.userAgent) ||
   typeof (window as Window & { KgsTheme?: unknown }).KgsTheme !== 'undefined';
 
-const APK_SIZE_LABEL = '~5 МБ';
+const APK_SIZE_LABEL = '~14 МБ';
 
 type QrPopupOptions = {
   eyebrow: string;
@@ -2055,7 +2055,7 @@ function openQrPopup(options: QrPopupOptions) {
       <div class="download-popup-qr-frame qr-popup-frame">
         <canvas id="qr-popup-canvas" width="360" height="360" class="download-popup-qr qr-popup-canvas" aria-label="QR-код: ${escapeHtml(options.subtitle)}"></canvas>
       </div>
-      ${options.download ? `<button id="download-popup-btn" class="download-popup-button" type="button">${uiIcon('down')} Скачать APK (${APK_SIZE_LABEL})</button>` : ''}
+      ${options.download ? `<button id="download-popup-btn" class="download-popup-button" type="button">${uiIcon('down')} Скачать или обновить APK (${APK_SIZE_LABEL})</button>` : ''}
       <p class="download-popup-hint">${escapeHtml(options.hint)}</p>
     </section>
   `;
