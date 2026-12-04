@@ -869,16 +869,21 @@ function renderGallery(tracks: Track[]) {
     url: SITE_URL,
     hint: 'Наведите камеру телефона — сайт откроется в браузере',
   }));
-  attachQrTrigger('android-qr', () => openQrPopup({
-    eyebrow: 'ПРИЛОЖЕНИЕ ДЛЯ ANDROID',
-    title: 'Установить на смартфон',
-    subtitle: apkReleaseLabel(),
-    liveSubtitle: apkReleaseLabel,
-    url: ANDROID_URL,
-    // Кнопка нужна и в браузере, и внутри APK: там она обновляет приложение.
-    download: true,
-    hint: 'Отсканируйте QR-код камерой телефона',
-  }));
+  attachQrTrigger('android-qr', () => {
+    // В APK страница живёт днями без перезагрузки, поэтому версию релиза
+    // перепроверяем при открытии попапа (не чаще, чем раз в 5 минут).
+    refreshApkRelease();
+    openQrPopup({
+      eyebrow: 'ПРИЛОЖЕНИЕ ДЛЯ ANDROID',
+      title: 'Установить на смартфон',
+      subtitle: apkReleaseLabel(),
+      liveSubtitle: apkReleaseLabel,
+      url: ANDROID_URL,
+      // Кнопка нужна и в браузере, и внутри APK: там она обновляет приложение.
+      download: true,
+      hint: 'Отсканируйте QR-код камерой телефона',
+    });
+  });
 
   // Экран мог быть пересоздан (например, возврат с карты трассы). Восстанавливаем
   // актуальное положение/цвет солнца и гор, показываем часы и последнюю температуру.
@@ -2189,8 +2194,6 @@ const APK_RELEASE_REVALIDATE_MS = 5 * 60 * 1000;
 
 interface ApkReleaseCache {
   tag: string;
-  /** Когда версия была получена. */
-  at: number;
   /** Когда последний раз спрашивали GitHub (успешно или нет). */
   checkedAt: number;
 }
@@ -2199,11 +2202,13 @@ function readApkReleaseCache(): ApkReleaseCache | null {
   try {
     const raw = localStorage.getItem(APK_RELEASE_CACHE_KEY);
     if (!raw) return null;
-    const cached = JSON.parse(raw) as Partial<ApkReleaseCache>;
+    const cached = JSON.parse(raw) as Partial<ApkReleaseCache> & { at?: unknown };
     if (typeof cached.tag !== 'string' || !cached.tag) return null;
-    const at = typeof cached.at === 'number' ? cached.at : 0;
-    const checkedAt = typeof cached.checkedAt === 'number' ? cached.checkedAt : at;
-    return { tag: cached.tag, at, checkedAt };
+    // Раньше в кэше лежало только поле at — время получения версии.
+    const checkedAt = typeof cached.checkedAt === 'number'
+      ? cached.checkedAt
+      : typeof cached.at === 'number' ? cached.at : 0;
+    return { tag: cached.tag, checkedAt };
   } catch {
     return null;
   }
@@ -2211,7 +2216,7 @@ function readApkReleaseCache(): ApkReleaseCache | null {
 
 function writeApkReleaseCache(tag: string, checkedAt: number) {
   try {
-    localStorage.setItem(APK_RELEASE_CACHE_KEY, JSON.stringify({ tag, at: Date.now(), checkedAt }));
+    localStorage.setItem(APK_RELEASE_CACHE_KEY, JSON.stringify({ tag, checkedAt }));
   } catch {
     // localStorage может быть недоступен — обойдёмся без кэша.
   }
