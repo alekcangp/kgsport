@@ -9,7 +9,7 @@ import type { Track } from './types';
 import { lineString, nearestPointOnLine } from '@turf/turf';
 import { cumulativeDistancesKm, escapeHtml, haversineKm, isViewableTrackFile, lineCoordinates, positionAtDistance, resolveElevations, slopeAngleAtDistance, trackFileUrl, valueAtDistance } from './track-utils';
 import { IMAGERY_TILES_TEMPLATE, imageryTileUrls, TERRAIN_TILES_TEMPLATE, terrainTileUrls, warmTileCache, type NetworkInformationLike } from './tile-cache';
-import { ANDROID_URL, SITE_URL } from './config';
+import { ANDROID_URL, ANDROID_VERSION, SITE_URL } from './config';
 import { fetchCurrentTemperature } from './weather';
 import { registerSW } from 'virtual:pwa-register';
 
@@ -671,7 +671,7 @@ function renderGallery(tracks: Track[]) {
               </div>
               <div class="qr-item">
                 <canvas id="android-qr" width="144" height="144" aria-label="QR-код: APK-приложение для Android"></canvas>
-                <span class="qr-caption">Приложение</span>
+                <span class="qr-caption">Скачать</span>
               </div>
             </div>
           </div>
@@ -752,13 +752,11 @@ function renderGallery(tracks: Track[]) {
   attachQrTrigger('android-qr', () => openQrPopup({
     eyebrow: 'ПРИЛОЖЕНИЕ ДЛЯ ANDROID',
     title: 'Установить на смартфон',
-    subtitle: `Android · APK ${APK_SIZE_LABEL}`,
+    subtitle: `Android · APK ${ANDROID_VERSION}`,
     url: ANDROID_URL,
     // Кнопка нужна и в браузере, и внутри APK: там она обновляет приложение.
     download: true,
-    hint: IS_TV_APK
-      ? 'Или скачайте APK на это устройство и установите поверх старой версии'
-      : 'Отсканируйте код телефоном или скачайте APK и откройте его на смартфоне',
+    hint: 'Отсканируйте QR-код камерой телефона',
   }));
 
   // Экран мог быть пересоздан (например, возврат с карты трассы). Восстанавливаем
@@ -1998,14 +1996,6 @@ function downloadTrack(file: string) {
   a.remove();
 }
 
-/**
- * Приложение на ТВ — это тот же сайт: отличаем его по UA-суффиксу KgsTV/2.0
- * (его добавляет MainActivity) и по нативному мосту KgsTheme.
- */
-const IS_TV_APK =
-  /KgsTV\/2\.0/.test(navigator.userAgent) ||
-  typeof (window as Window & { KgsTheme?: unknown }).KgsTheme !== 'undefined';
-
 const APK_SIZE_LABEL = '~14 МБ';
 
 type QrPopupOptions = {
@@ -2055,7 +2045,7 @@ function openQrPopup(options: QrPopupOptions) {
       <div class="download-popup-qr-frame qr-popup-frame">
         <canvas id="qr-popup-canvas" width="360" height="360" class="download-popup-qr qr-popup-canvas" aria-label="QR-код: ${escapeHtml(options.subtitle)}"></canvas>
       </div>
-      ${options.download ? `<button id="download-popup-btn" class="download-popup-button" type="button">${uiIcon('down')} Скачать или обновить APK (${APK_SIZE_LABEL})</button>` : ''}
+      ${options.download ? `<button id="download-popup-btn" class="download-popup-button" type="button">${uiIcon('down')} Загрузить на устройство (${APK_SIZE_LABEL})</button>` : ''}
       <p class="download-popup-hint">${escapeHtml(options.hint)}</p>
     </section>
   `;
@@ -2136,7 +2126,7 @@ function openDownloadPopup(t: Track) {
         ${uiIcon('down')}
         Загрузить на устройство
       </button>
-      <p class="download-popup-hint">Или отсканируйте QR‑код камерой телефона</p>
+      <p class="download-popup-hint">Отсканируйте QR-код камерой телефона</p>
     </section>
   `;
 

@@ -11,5 +11,11 @@ export const SITE_URL = 'https://alekcangp.github.io/kgsport/';
  */
 export const ANDROID_URL = 'https://github.com/alekcangp/kgapk/releases/latest/download/app-release.apk';
 
+/**
+ * Версия APK-релиза, которую видно в попапе «Приложение для Android».
+ * Обновляется вручную при выпуске новой сборки.
+ */
+export const ANDROID_VERSION = 'v2.2.0';
+
 /** Координаты «Крутой горки» (Омск) — используются для запроса текущей температуры. */
 export const LOCATION = { latitude: 55.35, longitude: 73.22 };

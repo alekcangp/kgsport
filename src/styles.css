@@ -712,6 +712,7 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-wrap: nowrap;
   padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
   overflow-x: hidden;
   overflow-y: auto;
@@ -723,6 +724,11 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
 .download-popup {
   box-sizing: border-box;
   position: relative;
+  /* margin:auto вместо одного align-items:center — иначе в горизонтали
+     попап выше кадра центрировался и уезжал краями за границу экрана,
+     а прокрутить до них было нельзя. С auto-полями он прижат к кадру
+     и целиком доступен прокруткой. */
+  margin: auto;
   width: 100%; width: min(100%, 360px);
   max-height: 100%;
   overflow-y: auto;
@@ -1101,5 +1107,23 @@ html.legacy .qr-item:focus { outline: 2px solid #c7f657; outline-offset: 4px; bo
    Поднимаем шапку до высоты кнопок, чтобы их край не обрезался. */
 @media (orientation: landscape) and (max-height: 500px) and (min-width: 620px) {
   .site-header, .routes-header { height: max(7.2vh, 44px); flex-basis: max(7.2vh, 44px); }
+}
+
+/* Горизонталь (телефон, планшет, ТВ): низкий кадр не вмешал высоту попапов.
+   Ужимаем размеры по высоте экрана, чтобы окно помещалось целиком. */
+@media (orientation: landscape) and (max-height: 620px) {
+  .download-popup {
+    padding: 22px 22px 16px;
+    width: 100%; width: min(100%, 380px);
+  }
+  .download-popup-eyebrow { margin-bottom: 5px; font-size: 9px; }
+  .download-popup-title { font-size: 20px; font-size: clamp(20px, 4.4vh, 26px); }
+  .download-popup-track { margin: 4px 0 10px; font-size: 11px; font-size: clamp(11px, 2.2vh, 13px); }
+  .download-popup-qr-frame { width: 34vh; height: 34vh; max-width: 200px; max-height: 200px; margin-bottom: 10px; }
+  .download-popup-qr { width: 30vh; max-width: 176px; }
+  .qr-popup { max-width: 380px; }
+  .qr-popup-frame { width: 34vh; height: 34vh; max-width: 200px; max-height: 200px; padding: 8px; }
+  .download-popup-button { min-height: 42px; font-size: 12px; }
+  .download-popup-hint { margin-top: 8px; font-size: 10px; }
 }
 
