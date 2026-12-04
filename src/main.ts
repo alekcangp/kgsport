@@ -5,7 +5,7 @@ import QRCode from 'qrcode';
 import type { Track } from './types';
 import { lineString, nearestPointOnLine } from '@turf/turf';
 import { cumulativeDistancesKm, escapeHtml, haversineKm, isViewableTrackFile, lineCoordinates, positionAtDistance, resolveElevations, slopeAngleAtDistance, trackFileUrl, valueAtDistance } from './track-utils';
-import { IMAGERY_TILES_TEMPLATE, imageryTileUrls, TERRAIN_TILES_TEMPLATE, terrainTileUrls, warmTileCache, type NetworkInformationLike } from './tile-cache';
+import { IMAGERY_TILES_TEMPLATE, imageryTileUrls, TERRAIN_TILES_TEMPLATE, terrainTileUrls, tileBudgetFromEstimate, warmTileCache, type NetworkInformationLike } from './tile-cache';
 import { ANDROID_RELEASES_API, ANDROID_URL, SITE_URL } from './config';
 import { fetchCurrentTemperature } from './weather';
 import { registerSW } from 'virtual:pwa-register';
@@ -427,9 +427,69 @@ async function loadTracks(): Promise<Track[]> {
   return data as Track[];
 }
 
-const TILE_WARMUP_STORAGE_KEY = 'kgsport:tiles-warmed-at';
+const TILE_WARMUP_STORAGE_KEY = 'kgsport:tiles-warmup';
 const TILE_WARMUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+// Один запуск — одна порция: приложение на ТВ висит сутками, а трафик на базе
+// ограничен, поэтому весь объём (z16 по всем трассам) качается за несколько стартов.
+const TILE_WARMUP_CHUNK = 800;
+const IMAGERY_CACHE_NAME = 'esri-imagery-tiles';
 let tileWarmupStarted = false;
+
+interface TileWarmupState {
+  /** Индекс в списке тайлов, с которого продолжать цикл. */
+  offset: number;
+  /** Когда цикл полностью пройден; 0 — цикл не завершён. */
+  doneAt: number;
+}
+
+function readTileWarmupState(): TileWarmupState {
+  try {
+    const raw = localStorage.getItem(TILE_WARMUP_STORAGE_KEY);
+    if (!raw) return { offset: 0, doneAt: 0 };
+    const parsed: unknown = JSON.parse(raw);
+    // Старый формат — просто отметка времени последнего прогрева.
+    if (typeof parsed === 'number') {
+      return { offset: 0, doneAt: Number.isFinite(parsed) ? Math.max(0, parsed) : 0 };
+    }
+    const state = parsed as Partial<TileWarmupState> | null;
+    return {
+      offset: Math.max(0, Math.floor(Number(state?.offset) || 0)),
+      doneAt: Math.max(0, Number(state?.doneAt) || 0),
+    };
+  } catch {
+    return { offset: 0, doneAt: 0 };
+  }
+}
+
+function writeTileWarmupState(state: TileWarmupState) {
+  try {
+    localStorage.setItem(TILE_WARMUP_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // localStorage может быть недоступен — прогрев просто повторится позже.
+  }
+}
+
+/**
+ * Кэш тайлов на месте. Нативная часть стирает Service Worker и кэши при смене
+ * versionCode APK, поэтому пустой кэш означает новый цикл прогрева.
+ */
+async function tileCachesPresent(): Promise<boolean> {
+  try {
+    if (!('caches' in window)) return false;
+    return (await caches.keys()).includes(IMAGERY_CACHE_NAME);
+  } catch {
+    return false;
+  }
+}
+
+/** Сколько тайлов можно скачать с учётом свободной квоты хранилища. */
+async function tileWarmupBudget(): Promise<number> {
+  try {
+    return tileBudgetFromEstimate(await navigator.storage?.estimate?.());
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
 
 function whenServiceWorkerControls(): Promise<void> {
   if (!('serviceWorker' in navigator)) return Promise.resolve();
@@ -447,15 +507,12 @@ function whenServiceWorkerControls(): Promise<void> {
   });
 }
 
-function shouldWarmTiles(): boolean {
+function shouldWarmTiles(state: TileWarmupState): boolean {
   const connection = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
   if (connection?.saveData) return false;
-  try {
-    const last = Number(localStorage.getItem(TILE_WARMUP_STORAGE_KEY) || 0);
-    return !(Number.isFinite(last) && last > 0 && Date.now() - last < TILE_WARMUP_INTERVAL_MS);
-  } catch {
-    return true;
-  }
+  // Цикл не завершён — продолжаем с того места, где остановились.
+  if (state.offset > 0) return true;
+  return !(state.doneAt > 0 && Date.now() - state.doneAt < TILE_WARMUP_INTERVAL_MS);
 }
 
 function runWhenIdle(task: () => void) {
@@ -466,29 +523,51 @@ function runWhenIdle(task: () => void) {
   else window.setTimeout(task, 3000);
 }
 
-/** Один раз в сутки прогревает тайлы подложки вокруг всех трасс для офлайн-карт. */
+/**
+ * Прогревает тайлы подложки вокруг всех трасс для офлайн-карт: по порции за
+ * запуск, пока не пройдёт весь список, затем повторяет проход раз в сутки.
+ */
 function scheduleTileWarmup(tracks: Track[]) {
   if (import.meta.env.DEV || tileWarmupStarted) return;
-  if (!shouldWarmTiles()) return;
-  tileWarmupStarted = true;
 
   const bboxes = tracks
     .filter(t => isViewableTrackFile(t.file) && Array.isArray(t.bbox) && t.bbox.length === 4)
     .map(t => t.bbox);
   if (!bboxes.length) return;
 
-  void whenServiceWorkerControls().then(() => runWhenIdle(() => {
-    if (!shouldWarmTiles() || !navigator.serviceWorker?.controller) return;
-    const urls = bboxes.flatMap(bbox => [...imageryTileUrls(bbox), ...terrainTileUrls(bbox)]);
-    void warmTileCache(urls, 5).then((warmed) => {
-      if (!warmed) return;
-      try {
-        localStorage.setItem(TILE_WARMUP_STORAGE_KEY, String(Date.now()));
-      } catch {
-        // localStorage может быть недоступен — прогрев просто повторится позже.
-      }
+  const urls = bboxes.flatMap(bbox => [...imageryTileUrls(bbox), ...terrainTileUrls(bbox)]);
+  if (!urls.length) return;
+
+  void (async () => {
+    // После обновления APK кэш тайлов стёрт, а отметка в localStorage осталась:
+    // начинаем цикл заново, иначе офлайн-подложки не будет ещё сутки.
+    let state = readTileWarmupState();
+    if (!(await tileCachesPresent())) state = { offset: 0, doneAt: 0 };
+    if (!shouldWarmTiles(state)) return;
+
+    tileWarmupStarted = true;
+    await whenServiceWorkerControls();
+    if (!navigator.serviceWorker?.controller) return;
+
+    const budget = await tileWarmupBudget();
+    const start = state.offset % urls.length;
+    const limit = Math.min(TILE_WARMUP_CHUNK, urls.length - start, budget);
+    if (limit <= 0) return;
+
+    // Иначе WebView вправе вытеснить кэш тайлов, и офлайн-карта пропадёт.
+    void navigator.storage?.persist?.();
+
+    runWhenIdle(() => {
+      void warmTileCache(urls.slice(start, start + limit), 5, limit).then((warmed) => {
+        // Ничего не скачалось (офлайн) — порцию не сдвигаем, повторим в следующий раз.
+        if (!warmed) return;
+        const next = start + limit;
+        writeTileWarmupState(next >= urls.length
+          ? { offset: 0, doneAt: Date.now() }
+          : { offset: next, doneAt: 0 });
+      });
     });
-  }));
+  })();
 }
 
 function destroyMap() {
@@ -1574,6 +1653,8 @@ async function initViewer(t: Track, requestId: number) {
   let geoWatchId: number | null = null;
   let geoMarker: Marker | null = null;
   let geoActive = false;
+  // Одна повторная попытка с сетевыми координатами (ТВ без GPS).
+  let geoCoarseRetry = false;
   // Пока геолокация включена, снимаем ограничение карты по bbox трассы,
   // чтобы можно было показать точку за её пределами. При выключении вернём.
   let savedMaxBounds: ReturnType<MapLibreMap['getMaxBounds']> = null;
@@ -1608,6 +1689,18 @@ async function initViewer(t: Track, requestId: number) {
     geoWatchId = null;
   };
 
+  const startGeoWatch = (highAccuracy: boolean) => {
+    geoWatchId = navigator.geolocation.watchPosition(onGeoFix, onGeoError, {
+      enableHighAccuracy: highAccuracy,
+      maximumAge: highAccuracy ? 5000 : 60000,
+      timeout: highAccuracy ? 15000 : 20000,
+    });
+  };
+
+  /** Признак APK-оболочки: мост KgsTheme есть только там. */
+  const isApkShell = () =>
+    typeof (window as Window & { KgsTheme?: unknown }).KgsTheme !== 'undefined';
+
   /** Трасса хотя бы частично видна в текущем окне карты. */
   const isTrackVisible = () => {
     const b = map.getBounds();
@@ -1629,14 +1722,33 @@ async function initViewer(t: Track, requestId: number) {
   const stopGeo = () => {
     leaveGeo();
     hideGeoStatus();
+    geoCoarseRetry = false;
   };
   stopGeolocation = stopGeo;
 
+  const geoErrorMessage = (error: GeolocationPositionError) => {
+    if (error.code === error.PERMISSION_DENIED) return 'Доступ к геолокации запрещён';
+    if (error.code === error.POSITION_UNAVAILABLE && isApkShell()) return 'На этом устройстве нет GPS';
+    return 'Не удалось определить местоположение';
+  };
+
   const onGeoError = (error: GeolocationPositionError) => {
+    if (!geoActive) return;
+    // На ТВ-боксе без GPS точный провайдер часто отваливается по таймауту:
+    // один раз пробуем сетевые координаты, прежде чем показывать ошибку.
+    if (error.code !== error.PERMISSION_DENIED && !geoCoarseRetry) {
+      geoCoarseRetry = true;
+      clearGeoWatch();
+      showGeoStatus('Уточняем местоположение по сети…');
+      try {
+        startGeoWatch(false);
+        return;
+      } catch {
+        // провайдер недоступен вовсе — показываем ошибку ниже
+      }
+    }
     leaveGeo();
-    showGeoStatusTemporary(error.code === error.PERMISSION_DENIED
-      ? 'Доступ к геолокации запрещён'
-      : 'Не удалось определить местоположение');
+    showGeoStatusTemporary(geoErrorMessage(error));
   };
 
   const onGeoFix = (position: GeolocationPosition) => {
@@ -1682,12 +1794,9 @@ async function initViewer(t: Track, requestId: number) {
     if (!savedMaxBounds) savedMaxBounds = map.getMaxBounds();
     map.setMaxBounds(null);
     showGeoStatus('Определяем местоположение…');
+    geoCoarseRetry = false;
     try {
-      geoWatchId = navigator.geolocation.watchPosition(onGeoFix, onGeoError, {
-        enableHighAccuracy: true,
-        maximumAge: 5000,
-        timeout: 15000,
-      });
+      startGeoWatch(true);
     } catch {
       setLocateState(false);
       showGeoStatusTemporary('Не удалось определить местоположение');

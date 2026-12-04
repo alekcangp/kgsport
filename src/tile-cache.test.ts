@@ -6,6 +6,7 @@ import {
   lonToTileX,
   terrainTileUrl,
   terrainTileUrls,
+  tileBudgetFromEstimate,
   tileUrlsForBounds,
   warmTileCache,
 } from './tile-cache';
@@ -66,6 +67,20 @@ describe('tileUrlsForBounds', () => {
       expect(terrain.some(url => url.includes(`/terrarium/${zoom}/`))).toBe(true);
     }
     expect(terrain.some(url => url.includes('/terrarium/16/'))).toBe(false);
+  });
+});
+
+describe('tileBudgetFromEstimate', () => {
+  it('берёт долю свободной квоты', () => {
+    expect(tileBudgetFromEstimate({ quota: 100_000_000, usage: 0 })).toBe(500);
+  });
+
+  it('не скачивает ничего, если квота исчерпана', () => {
+    expect(tileBudgetFromEstimate({ quota: 10_000, usage: 10_000 })).toBe(0);
+  });
+
+  it('не ограничивает, если квоту не сообщают', () => {
+    expect(tileBudgetFromEstimate(undefined)).toBe(Number.POSITIVE_INFINITY);
   });
 });
 

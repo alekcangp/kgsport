@@ -95,6 +95,29 @@ export interface NetworkInformationLike {
   saveData?: boolean;
 }
 
+export interface StorageEstimateLike {
+  quota?: number;
+  usage?: number;
+}
+
+/** Примерный вес одного тайла подложки в байтах (снимок 256 px — 20–30 КБ). */
+const TILE_BYTES = 30_000;
+
+/**
+ * Сколько тайлов можно скачать, не заняв больше share свободной квоты.
+ * Браузер не всегда сообщает квоту: тогда ограничения нет (Infinity).
+ */
+export function tileBudgetFromEstimate(
+  estimate: StorageEstimateLike | undefined,
+  share = 0.15,
+  tileBytes = TILE_BYTES,
+): number {
+  const quota = estimate?.quota ?? 0;
+  if (!(quota > 0)) return Number.POSITIVE_INFINITY;
+  const free = Math.max(0, quota - (estimate?.usage ?? 0));
+  return Math.max(0, Math.floor((free * share) / Math.max(1, tileBytes)));
+}
+
 /**
  * Скачивает тайлы, чтобы service worker положил их в CacheFirst-кэш.
  * Ошибки игнорируются: прогрев не должен ломать приложение.
