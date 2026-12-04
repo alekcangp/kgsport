@@ -873,6 +873,7 @@ function renderGallery(tracks: Track[]) {
     eyebrow: 'ПРИЛОЖЕНИЕ ДЛЯ ANDROID',
     title: 'Установить на смартфон',
     subtitle: apkReleaseLabel(),
+    liveSubtitle: apkReleaseLabel,
     url: ANDROID_URL,
     // Кнопка нужна и в браузере, и внутри APK: там она обновляет приложение.
     download: true,
@@ -2179,15 +2180,19 @@ if (!IS_TV_APK) {
 
 /**
  * Версия последнего APK-релиза: подтягиваем из GitHub и показываем в попапе.
- * У анонимного GitHub API лимит 60 запросов в час на IP, поэтому свежий ответ
- * кэшируем на несколько часов — при частых открытиях сайта лимит не тратится.
+ * Кэш нужен только для мгновенной отрисовки и чтобы не упираться в лимит
+ * анонимного GitHub API (60 запросов в час на IP), поэтому версию всё равно
+ * перепроверяем — иначе после публикации нового APK в попапе висел старый номер.
  */
 const APK_RELEASE_CACHE_KEY = 'kgsport:apk-release';
-const APK_RELEASE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const APK_RELEASE_REVALIDATE_MS = 5 * 60 * 1000;
 
 interface ApkReleaseCache {
   tag: string;
+  /** Когда версия была получена. */
   at: number;
+  /** Когда последний раз спрашивали GitHub (успешно или нет). */
+  checkedAt: number;
 }
 
 function readApkReleaseCache(): ApkReleaseCache | null {
@@ -2196,34 +2201,62 @@ function readApkReleaseCache(): ApkReleaseCache | null {
     if (!raw) return null;
     const cached = JSON.parse(raw) as Partial<ApkReleaseCache>;
     if (typeof cached.tag !== 'string' || !cached.tag) return null;
-    if (typeof cached.at !== 'number' || Date.now() - cached.at > APK_RELEASE_CACHE_TTL_MS) return null;
-    return { tag: cached.tag, at: cached.at };
+    const at = typeof cached.at === 'number' ? cached.at : 0;
+    const checkedAt = typeof cached.checkedAt === 'number' ? cached.checkedAt : at;
+    return { tag: cached.tag, at, checkedAt };
   } catch {
     return null;
   }
 }
 
-function writeApkReleaseCache(tag: string) {
+function writeApkReleaseCache(tag: string, checkedAt: number) {
   try {
-    localStorage.setItem(APK_RELEASE_CACHE_KEY, JSON.stringify({ tag, at: Date.now() }));
+    localStorage.setItem(APK_RELEASE_CACHE_KEY, JSON.stringify({ tag, at: Date.now(), checkedAt }));
   } catch {
     // localStorage может быть недоступен — обойдёмся без кэша.
   }
 }
 
-let apkReleaseVersion: string | null = readApkReleaseCache()?.tag ?? null;
+/** Отмечает попытку запроса, чтобы ошибка сети или лимит не дёргали API при каждой загрузке. */
+function touchApkReleaseCheck(checkedAt: number) {
+  const cached = readApkReleaseCache();
+  if (!cached) return;
+  try {
+    localStorage.setItem(APK_RELEASE_CACHE_KEY, JSON.stringify({ ...cached, checkedAt }));
+  } catch {
+    // без кэша тоже работает — просто спросим GitHub при следующем открытии
+  }
+}
 
-if (apkReleaseVersion === null) {
+let apkReleaseVersion: string | null = readApkReleaseCache()?.tag ?? null;
+/** Открытый попап с версией APK: обновляем подпись, когда пришёл свежий тег. */
+let apkSubtitleEl: HTMLElement | null = null;
+let apkSubtitleText: (() => string) | null = null;
+
+function applyApkRelease(tag: string) {
+  if (!tag || tag === apkReleaseVersion) return;
+  apkReleaseVersion = tag;
+  // Ссылка могла остаться от уже закрытого попапа — такие не трогаем.
+  if (apkSubtitleEl?.isConnected && apkSubtitleText) apkSubtitleEl.textContent = apkSubtitleText();
+}
+
+function refreshApkRelease() {
+  const cached = readApkReleaseCache();
+  if (cached && Date.now() - cached.checkedAt < APK_RELEASE_REVALIDATE_MS) return;
+  const checkedAt = Date.now();
+  touchApkReleaseCheck(checkedAt);
   void fetch(ANDROID_RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } })
     .then((res) => (res.ok ? res.json() : null))
     .then((data: { tag_name?: unknown } | null) => {
       const tag = typeof data?.tag_name === 'string' ? data.tag_name.trim() : '';
       if (!tag) return;
-      apkReleaseVersion = tag;
-      writeApkReleaseCache(tag);
+      writeApkReleaseCache(tag, checkedAt);
+      applyApkRelease(tag);
     })
-    .catch(() => { /* нет сети — останется подпись без номера версии */ });
+    .catch(() => { /* нет сети — останется версия из кэша */ });
 }
+
+refreshApkRelease();
 
 /** Подпись под заголовком: версия релиза, которую скачивает QR-код. */
 function apkReleaseLabel(): string {
@@ -2238,6 +2271,8 @@ type QrPopupOptions = {
   hint: string;
   /** Кнопка скачивания нужна только на сайте, в APK на ТВ — нет. */
   download?: boolean;
+  /** Подпись, которую надо обновить, когда подгрузится версия релиза. */
+  liveSubtitle?: () => string;
 };
 
 /** Делает плитку с маленьким QR-кодом кнопкой: по клику открывается крупный код. */
@@ -2283,6 +2318,13 @@ function openQrPopup(options: QrPopupOptions) {
   `;
 
   document.body.appendChild(overlay);
+
+  // Версия релиза приходит из сети уже после отрисовки: запоминаем подпись,
+  // чтобы обновить её в открытом попапе, а не ждать повторного открытия.
+  if (options.liveSubtitle) {
+    apkSubtitleEl = overlay.querySelector<HTMLElement>('.download-popup-track');
+    apkSubtitleText = options.liveSubtitle;
+  }
 
   const popupQrCanvas = document.getElementById('qr-popup-canvas') as HTMLCanvasElement | null;
   if (popupQrCanvas) {
