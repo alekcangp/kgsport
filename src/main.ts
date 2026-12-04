@@ -9,7 +9,7 @@ import type { Track } from './types';
 import { lineString, nearestPointOnLine } from '@turf/turf';
 import { cumulativeDistancesKm, escapeHtml, haversineKm, isViewableTrackFile, lineCoordinates, positionAtDistance, resolveElevations, slopeAngleAtDistance, trackFileUrl, valueAtDistance } from './track-utils';
 import { IMAGERY_TILES_TEMPLATE, imageryTileUrls, TERRAIN_TILES_TEMPLATE, terrainTileUrls, warmTileCache, type NetworkInformationLike } from './tile-cache';
-import { ANDROID_URL, ANDROID_VERSION, SITE_URL } from './config';
+import { ANDROID_RELEASES_API, ANDROID_URL, SITE_URL } from './config';
 import { fetchCurrentTemperature } from './weather';
 import { registerSW } from 'virtual:pwa-register';
 
@@ -752,7 +752,7 @@ function renderGallery(tracks: Track[]) {
   attachQrTrigger('android-qr', () => openQrPopup({
     eyebrow: 'ПРИЛОЖЕНИЕ ДЛЯ ANDROID',
     title: 'Установить на смартфон',
-    subtitle: `Android · APK ${ANDROID_VERSION}`,
+    subtitle: apkReleaseLabel(),
     url: ANDROID_URL,
     // Кнопка нужна и в браузере, и внутри APK: там она обновляет приложение.
     download: true,
@@ -1997,6 +1997,21 @@ function downloadTrack(file: string) {
 }
 
 const APK_SIZE_LABEL = '~14 МБ';
+
+/** Версия последнего APK-релиза: подтягиваем из GitHub и показываем в попапе. */
+let apkReleaseVersion: string | null = null;
+void fetch(ANDROID_RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } })
+  .then((res) => (res.ok ? res.json() : null))
+  .then((data: { tag_name?: unknown } | null) => {
+    const tag = typeof data?.tag_name === 'string' ? data.tag_name.trim() : '';
+    if (tag) apkReleaseVersion = tag;
+  })
+  .catch(() => { /* нет сети — останется подпись без номера версии */ });
+
+/** Подпись под заголовком: версия релиза, которую скачивает QR-код. */
+function apkReleaseLabel(): string {
+  return apkReleaseVersion ? `Android · APK ${apkReleaseVersion}` : 'Android · APK';
+}
 
 type QrPopupOptions = {
   eyebrow: string;
