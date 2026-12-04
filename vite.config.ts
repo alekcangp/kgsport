@@ -6,9 +6,10 @@ export default defineConfig(() => {
   return {
     base: './',
     build: {
-      // Android 9 / AOSP WebView — Chromium 66: без этого `??`/`?.` из
-      // maplibre и наших чанков роняют страницу с SyntaxError.
-      target: 'chrome66',
+      // Android 9 / AOSP WebView — Chromium 66. build.target здесь задавать
+      // нельзя: plugin-legacy его перекрывает, поэтому современный таргет
+      // задаётся через modernTargets (ниже), иначе `??`/`?.` из maplibre
+      // и наших чанков роняют страницу с SyntaxError.
       cssTarget: 'chrome66',
       outDir: 'dist',
       sourcemap: false,
@@ -28,6 +29,7 @@ export default defineConfig(() => {
       // инлайн-шимы в index.html, теперь — Babel + SystemJS.
       legacy({
         targets: ['chrome >= 55'],
+        modernTargets: ['chrome >= 66'],
         modernPolyfills: true,
         renderLegacyChunks: true,
       }),
@@ -65,7 +67,7 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,svg,png,woff2,json,kml,gpx,mjs,webmanifest}'],
-          globIgnores: ['icons/**', 'manifest.webmanifest', 'assets/maplibre-gl-*.js'],
+          globIgnores: ['manifest.webmanifest', 'assets/maplibre-gl-*.js'],
           runtimeCaching: [
             {
               urlPattern: /\/assets\/maplibre-gl-[^/]+\.js$/,

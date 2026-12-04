@@ -25,11 +25,16 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
-      - name: Remove macOS-specific lockfile
-        run: rm -f package-lock.json
-
+      # Lockfile хранится в репозитории (в нём есть бинарники для всех
+      # платформ, включая linux-x64), поэтому ставим ровно зафиксированные версии.
       - name: Install dependencies
-        run: npm install
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm test
 
       - name: Build web app
         run: npm run build

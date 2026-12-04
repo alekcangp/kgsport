@@ -1,5 +1,7 @@
 node_modules
 dist
+# Генерируется из maplibre-gl скриптом build:worker
+public/maplibre-gl-worker.mjs
 coverage
 .env
 *.log

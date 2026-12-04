@@ -1,9 +1,6 @@
 import './polyfills';
 import './styles.css';
-// maplibre-gl CSS imported conditionally via native-map.ts or browser build
-import type { Map as MapLibreMap } from 'maplibre-gl';
-import type { Marker } from 'maplibre-gl';
-import './native-map'; // Native map adapter (used when window.KgsMap present)
+import type { Map as MapLibreMap, Marker } from 'maplibre-gl';
 import QRCode from 'qrcode';
 import type { Track } from './types';
 import { lineString, nearestPointOnLine } from '@turf/turf';
@@ -17,15 +14,6 @@ registerSW({ immediate: true });
 
 let maplibrePromise: Promise<typeof import('maplibre-gl')> | null = null;
 function loadMaplibre() {
-  // If KgsMap bridge is present (native APK mode with MapView),
-  // use the native adapter instead of maplibre-gl
-  if ((window as Window & { KgsMap?: unknown }).KgsMap) {
-    // Native mode: native map is initialized via MainActivity's MapView
-    // The KgsMap bridge provides API access; return a no-op promise
-    maplibrePromise ??= Promise.resolve({} as typeof import('maplibre-gl'));
-    return maplibrePromise;
-  }
-  
   maplibrePromise ??= import('maplibre-gl').then((module) => {
     // Worker в обоих вариантах (maplibre 6 и 5) — собранный под Chromium 66
     // IIFE-файл из public/: встроенный воркер maplibre использует современный
@@ -51,6 +39,7 @@ let profileDistanceKm = 0;
 let profileBase: HTMLCanvasElement | null = null;
 const logoMotionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
 let sunClockTimer: ReturnType<typeof setInterval> | null = null;
+let weatherTimer: ReturnType<typeof setInterval> | null = null;
 let lastTemperature: number | null = null;
 let mapLoadTimer: number | null = null;
 
@@ -137,15 +126,31 @@ function uiIcon(name: keyof typeof UI_ICONS): string {
  * Отступ 3 модуля: белая тихая зона не даёт скруглению углов плитки
  * задевать угловые метки кода.
  */
+type QrCanvasOptions = NonNullable<Parameters<typeof QRCode.toCanvas>[2]>;
+
 function renderQr(canvas: HTMLCanvasElement | null, url: string) {
   if (!canvas) return;
-  QRCode.toCanvas(canvas, url, {
+  drawQr(canvas, url, {
     width: canvas.width,
     margin: 3,
     version: 6,
     color: { dark: '#10251f', light: '#ffffff' },
-  }, (err) => {
-    if (err) console.error('QR code error:', err);
+  });
+}
+
+/**
+ * Рисует QR-код с заданными опциями, а если ссылка не влезла в выбранную
+ * версию кода — повторяет без фиксации версии. Иначе QRCode отдаёт ошибку
+ * и плитка остаётся пустой (например, после удлинения ссылки на APK).
+ */
+function drawQr(canvas: HTMLCanvasElement, url: string, options: QrCanvasOptions) {
+  QRCode.toCanvas(canvas, url, options, (err) => {
+    if (!err) return;
+    const fallback = { ...options };
+    delete fallback.version;
+    QRCode.toCanvas(canvas, url, fallback, (retryError) => {
+      if (retryError) console.error('QR code error:', retryError);
+    });
   });
 }
 
@@ -398,7 +403,10 @@ async function refreshTemperature() {
 function startWeatherClock() {
   showTemperature(lastTemperature);
   void refreshTemperature();
-  setInterval(() => { void refreshTemperature(); }, 15 * 60 * 1000);
+  // init() может выполниться повторно (кнопка «Повторить»), поэтому прошлый
+  // таймер гасим — иначе опросы погоды копятся с каждым повтором.
+  if (weatherTimer !== null) clearInterval(weatherTimer);
+  weatherTimer = setInterval(() => { void refreshTemperature(); }, 15 * 60 * 1000);
 }
 
 let profileResizeFrame: number | null = null;
@@ -557,6 +565,37 @@ function handleSystemBack(): 'handled' | 'exit' {
 
 (window as Window & { KgsBack?: () => string }).KgsBack = handleSystemBack;
 
+/** Подавление pushState, пока экран меняется по событию popstate. */
+let suppressHistoryPush = false;
+
+/** Отмечает экран в истории браузера: в APK навигацией управляет KgsBack. */
+function pushHistoryState(view: 'routes' | 'map') {
+  if (IS_TV_APK || suppressHistoryPush) return;
+  try {
+    history.pushState({ kgsView: view }, '');
+  } catch {
+    // pushState может быть недоступен — навигация просто останется без истории.
+  }
+}
+
+/** Кнопка «К трассам»: в браузере шагаем назад по истории, а не плодим записи. */
+function goBackFromMap() {
+  if (!IS_TV_APK && history.state?.kgsView === 'map') {
+    history.back();
+    return;
+  }
+  void returnToGallery();
+}
+
+/** Кнопка «На главную»: в браузере тоже шагаем назад по истории. */
+function goHomeFromRoutes() {
+  if (!IS_TV_APK && history.state?.kgsView === 'routes') {
+    history.back();
+    return;
+  }
+  showScreen('home');
+}
+
 function showScreen(screen: 'home' | 'routes') {
   const homeScreen = document.getElementById('home-screen');
   const routesScreen = document.getElementById('routes-screen');
@@ -568,6 +607,8 @@ function showScreen(screen: 'home' | 'routes') {
   setThemeColor(screen === 'home' ? HOME_THEME_COLOR : ROUTES_THEME_COLOR);
   resetScrollPosition();
   syncLogoMotion();
+  // В браузере отмечаем список трасс в истории, чтобы «назад» вела на главную.
+  if (screen === 'routes') pushHistoryState('routes');
 
   if (screen === 'routes') {
     document.querySelectorAll<HTMLCanvasElement>('.canvas-thumb:not([data-drawn]):not([data-drawing])').forEach((canvas) => {
@@ -701,7 +742,7 @@ function renderGallery(tracks: Track[]) {
     </div>`;
 
   document.getElementById('show-routes')!.addEventListener('click', () => showScreen('routes'));
-  document.getElementById('show-home')!.addEventListener('click', () => showScreen('home'));
+  document.getElementById('show-home')!.addEventListener('click', () => goHomeFromRoutes());
 
   // Клик по логотипу запускает полный суточный цикл солнца и гор.
   document.querySelector<HTMLElement>('.hero-logo-frame')?.addEventListener('click', runSunCycle);
@@ -896,6 +937,7 @@ function hideMapFallback() {
 }
 
 function showViewer(t: Track) {  const requestId = ++viewerRequestId;
+  pushHistoryState('map');
   homeVideo = null;
   setThemeColor(ROUTES_THEME_COLOR);
   resetScrollPosition();
@@ -921,7 +963,7 @@ function showViewer(t: Track) {  const requestId = ++viewerRequestId;
         <p id="profile-note" class="profile-note" role="status" hidden>Высоты для этого маршрута недоступны</p>
       </section>
     </div>`;
-  document.getElementById('back')!.addEventListener('click', () => { returnToGallery(); });
+  document.getElementById('back')!.addEventListener('click', () => { goBackFromMap(); });
   // Слушатели навешиваем сразу: кнопка «Скачать» не зависит от загрузки карты,
   // а «Круиз» включится, когда initViewer будет готов (cruiseToggle).
   cruiseToggle = null;
@@ -1051,16 +1093,28 @@ async function initViewer(t: Track, requestId: number) {
   currentMap = map;
 
   // Пока стиль не загрузился, любая ошибка карты означает пустой экран — показываем
-  // причину. После успешного load карта работает, и ошибки тайлов идут только в консоль.
+  // причину. После успешного load карта работает, и ошибки тайлов дают только статус.
   let mapLoaded = false;
   let mapFallbackKind: 'error' | 'timeout' | null = null;
+  let mapStatusShown = false;
   map.on('error', (event: unknown) => {
     console.error('Map error:', event);
-    const original = (event as { error?: unknown })?.error;
-    if (mapLoaded || mapFallbackKind !== null) return;
-    mapFallbackKind = 'error';
-    const message = original ? errorText(original) : '';
-    showMapFallback(MAP_FALLBACK_TEXT.mapError.title, MAP_FALLBACK_TEXT.mapError.text, message ? `Ошибка: ${message}` : undefined);
+    // До первой загрузки стиля любая ошибка означает пустой экран — показываем причину.
+    if (!mapLoaded) {
+      if (mapFallbackKind !== null) return;
+      mapFallbackKind = 'error';
+      const original = (event as { error?: unknown })?.error;
+      const message = original ? errorText(original) : '';
+      showMapFallback(MAP_FALLBACK_TEXT.mapError.title, MAP_FALLBACK_TEXT.mapError.text, message ? `Ошибка: ${message}` : undefined);
+      return;
+    }
+    // После загрузки карта работает: отдельные тайлы могли не прийти — только статус.
+    if (mapStatusShown) return;
+    mapStatusShown = true;
+    const status = document.getElementById('map-status');
+    if (!status) return;
+    status.hidden = false;
+    status.textContent = 'Часть карты не загрузилась. Проверьте подключение к интернету.';
   });
   map.once('load', () => {
     mapLoaded = true;
@@ -1683,16 +1737,6 @@ async function initViewer(t: Track, requestId: number) {
       redrawProfile();
     }
   });
-
-  let mapErrorShown = false;
-  map.on('error', () => {
-    if (mapErrorShown) return;
-    mapErrorShown = true;
-    const status = document.getElementById('map-status');
-    if (!status) return;
-    status.hidden = false;
-    status.textContent = 'Часть карты не загрузилась. Проверьте подключение к интернету.';
-  });
 }
 
 function renderTrackSlope(coords: number[][], elevations: number[], dists: number[]) {
@@ -2008,17 +2052,71 @@ const IS_TV_APK =
 
 if (IS_TV_APK) document.documentElement.classList.add('tv');
 
+// Браузерная кнопка «назад»: карта → список трасс → главная. В APK историю
+// разбирает MainActivity через window.KgsBack, поэтому там слушатель не нужен.
+if (!IS_TV_APK) {
+  window.addEventListener('popstate', (event) => {
+    const view = (event.state as { kgsView?: string } | null)?.kgsView;
+    suppressHistoryPush = true;
+    if (document.body.classList.contains('map-open')) {
+      void returnToGallery().finally(() => { suppressHistoryPush = false; });
+      return;
+    }
+    if (view === 'routes') showScreen('routes');
+    else showScreen('home');
+    suppressHistoryPush = false;
+  });
+}
+
 const APK_SIZE_LABEL = '~14 МБ';
 
-/** Версия последнего APK-релиза: подтягиваем из GitHub и показываем в попапе. */
-let apkReleaseVersion: string | null = null;
-void fetch(ANDROID_RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } })
-  .then((res) => (res.ok ? res.json() : null))
-  .then((data: { tag_name?: unknown } | null) => {
-    const tag = typeof data?.tag_name === 'string' ? data.tag_name.trim() : '';
-    if (tag) apkReleaseVersion = tag;
-  })
-  .catch(() => { /* нет сети — останется подпись без номера версии */ });
+/**
+ * Версия последнего APK-релиза: подтягиваем из GitHub и показываем в попапе.
+ * У анонимного GitHub API лимит 60 запросов в час на IP, поэтому свежий ответ
+ * кэшируем на несколько часов — при частых открытиях сайта лимит не тратится.
+ */
+const APK_RELEASE_CACHE_KEY = 'kgsport:apk-release';
+const APK_RELEASE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+interface ApkReleaseCache {
+  tag: string;
+  at: number;
+}
+
+function readApkReleaseCache(): ApkReleaseCache | null {
+  try {
+    const raw = localStorage.getItem(APK_RELEASE_CACHE_KEY);
+    if (!raw) return null;
+    const cached = JSON.parse(raw) as Partial<ApkReleaseCache>;
+    if (typeof cached.tag !== 'string' || !cached.tag) return null;
+    if (typeof cached.at !== 'number' || Date.now() - cached.at > APK_RELEASE_CACHE_TTL_MS) return null;
+    return { tag: cached.tag, at: cached.at };
+  } catch {
+    return null;
+  }
+}
+
+function writeApkReleaseCache(tag: string) {
+  try {
+    localStorage.setItem(APK_RELEASE_CACHE_KEY, JSON.stringify({ tag, at: Date.now() }));
+  } catch {
+    // localStorage может быть недоступен — обойдёмся без кэша.
+  }
+}
+
+let apkReleaseVersion: string | null = readApkReleaseCache()?.tag ?? null;
+
+if (apkReleaseVersion === null) {
+  void fetch(ANDROID_RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data: { tag_name?: unknown } | null) => {
+      const tag = typeof data?.tag_name === 'string' ? data.tag_name.trim() : '';
+      if (!tag) return;
+      apkReleaseVersion = tag;
+      writeApkReleaseCache(tag);
+    })
+    .catch(() => { /* нет сети — останется подпись без номера версии */ });
+}
 
 /** Подпись под заголовком: версия релиза, которую скачивает QR-код. */
 function apkReleaseLabel(): string {
@@ -2079,14 +2177,15 @@ function openQrPopup(options: QrPopupOptions) {
 
   document.body.appendChild(overlay);
 
-  QRCode.toCanvas(document.getElementById('qr-popup-canvas') as HTMLCanvasElement, options.url, {
-    width: 360,
-    margin: 3,
-    version: 6,
-    color: { dark: '#10251f', light: '#ffffff' },
-  }, (err) => {
-    if (err) console.error('QR code error:', err);
-  });
+  const popupQrCanvas = document.getElementById('qr-popup-canvas') as HTMLCanvasElement | null;
+  if (popupQrCanvas) {
+    drawQr(popupQrCanvas, options.url, {
+      width: 360,
+      margin: 3,
+      version: 6,
+      color: { dark: '#10251f', light: '#ffffff' },
+    });
+  }
 
   const closeButton = document.getElementById('download-popup-close') as HTMLButtonElement;
   const downloadButton = document.getElementById('download-popup-btn') as HTMLButtonElement | null;

@@ -4,7 +4,7 @@
   "description": "Интерактивная карта лыжной трассы",
   "type": "module",
   "scripts": {
-    "dev": "npm run build:tracks && vite",
+    "dev": "npm run build:tracks && npm run build:worker && vite",
     "build": "npm run build:tracks && npm run build:worker && tsc --noEmit && vite build",
     "build:tracks": "node scripts/build-tracks.mjs",
     "build:worker": "node scripts/build-maplibre-worker.mjs",
@@ -28,6 +28,7 @@
     "@vitejs/plugin-legacy": "^6.1.1",
     "@vitest/coverage-v8": "^2.1.9",
     "autoprefixer": "^10.4.20",
+    "esbuild": "^0.25.12",
     "eslint": "^10.15.0",
     "eslint-config-prettier": "^10.1.8",
     "jsdom": "^25.0.0",

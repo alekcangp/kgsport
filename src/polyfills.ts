@@ -1,8 +1,9 @@
 /**
  * Шимы для старого Android WebView (AOSP Android 9 = Chromium 66).
  *
- * Синтаксис бандла понижает esbuild (build.target = 'chrome66'), но API
- * он не полифилит. Здесь только то, что реально встречается в наших чанках
+ * Синтаксис бандла понижают esbuild и Babel (современный таргет chrome66
+ * задан через modernTargets плагина legacy), но API они не полифилят.
+ * Здесь только то, что реально встречается в наших чанках
  * и в maplibre-gl: Object.hasOwn, Array/String.prototype.at, flat/flatMap,
  * replaceAll, Promise.allSettled, Element.replaceChildren.
  *
