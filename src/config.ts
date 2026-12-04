@@ -6,8 +6,8 @@ export const SITE_URL = 'https://alekcangp.github.io/kgsport/';
 
 /**
  * Ссылка на Android-приложение, на которую ведёт QR-код «APK».
- * Файл лежит в GitHub Releases: в APK встроен maplibre 6 — он работает
- * заметно плавнее на ТВ, поэтому ml5 больше не собирается и не публикуется.
+ * Файл лежит в GitHub Releases: в APK встроена сборка с maplibre 6 — она
+ * работает заметно плавнее на ТВ.
  */
 export const ANDROID_URL = 'https://github.com/alekcangp/kgapk/releases/latest/download/app-release.apk';
 

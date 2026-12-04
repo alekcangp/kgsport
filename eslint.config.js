@@ -4,7 +4,7 @@ import prettier from 'eslint-config-prettier';
 
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'dist-ml5/**', 'node_modules/**', 'public/**', 'src/vite-env.d.ts'],
+    ignores: ['dist/**', 'node_modules/**', 'public/**', 'src/vite-env.d.ts'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,

@@ -1,6 +1,7 @@
 node_modules
 dist
-dist-ml5
 coverage
 .env
 *.log
+.DS_Store
+**/.DS_Store

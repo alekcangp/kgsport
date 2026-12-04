@@ -1,12 +1,11 @@
 {
   "name": "kg",
   "version": "1.0.0",
-  "description": "\u0418\u043d\u0442\u0435\u0440\u0430\u043a\u0442\u0438\u0432\u043d\u0430\u044f \u043a\u0430\u0440\u0442\u0430 \u043b\u044b\u0436\u043d\u043e\u0439 \u0442\u0440\u0430\u0441\u0441\u044b",
+  "description": "Интерактивная карта лыжной трассы",
   "type": "module",
   "scripts": {
     "dev": "npm run build:tracks && vite",
     "build": "npm run build:tracks && npm run build:worker && tsc --noEmit && vite build",
-    "build:ml5": "npm run build:tracks && npm run build:worker -- --ml5 && tsc --noEmit && vite build --mode ml5",
     "build:tracks": "node scripts/build-tracks.mjs",
     "build:worker": "node scripts/build-maplibre-worker.mjs",
     "preview": "vite preview",
@@ -21,7 +20,6 @@
     "@types/qrcode": "^1.5.6",
     "jszip": "^3.10.1",
     "maplibre-gl": "^6.16.0",
-    "maplibre-gl5": "npm:maplibre-gl@^5.24.0",
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
@@ -33,10 +31,8 @@
     "eslint": "^10.15.0",
     "eslint-config-prettier": "^10.1.8",
     "jsdom": "^25.0.0",
-    "pngquant-bin": "^9.0.0",
     "postcss": "^8.4.49",
     "prettier": "^3.10.1",
-    "terser": "^5.51.4",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.72.2",
     "vite": "^6.0.0",

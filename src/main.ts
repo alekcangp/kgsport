@@ -1996,6 +1996,18 @@ function downloadTrack(file: string) {
   a.remove();
 }
 
+/**
+ * Признак запуска внутри Android-приложения (ТВ или смартфон): MainActivity
+ * добавляет к User-Agent суффикс KgsTV/2.0 и отдаёт нативный мост KgsTheme.
+ * Константа нужна ещё и как маркер APK-сборки: по строке KgsTV workflow
+ * релиза в kgapk проверяет, что в www попали веб-ассеты kgsport.
+ */
+const IS_TV_APK =
+  /KgsTV\/2\.0/.test(navigator.userAgent) ||
+  typeof (window as Window & { KgsTheme?: unknown }).KgsTheme !== 'undefined';
+
+if (IS_TV_APK) document.documentElement.classList.add('tv');
+
 const APK_SIZE_LABEL = '~14 МБ';
 
 /** Версия последнего APK-релиза: подтягиваем из GitHub и показываем в попапе. */

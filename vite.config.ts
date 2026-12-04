@@ -2,22 +2,15 @@ import { defineConfig } from 'vitest/config';
 import { VitePWA } from 'vite-plugin-pwa';
 import legacy from '@vitejs/plugin-legacy';
 
-export default defineConfig(({ mode }) => {
-  // ml5 — сборка для старых Android WebView: maplibre 5 умеет откатываться
-  // с WebGL2 на WebGL1, а 6-я ветка требует WebGL2 жёстко.
-  const mapVariant = mode === 'ml5' ? 'ml5' : 'ml6';
-
+export default defineConfig(() => {
   return {
     base: './',
-    resolve: {
-      alias: mapVariant === 'ml5' ? { 'maplibre-gl': 'maplibre-gl5' } : {},
-    },
     build: {
       // Android 9 / AOSP WebView — Chromium 66: без этого `??`/`?.` из
       // maplibre и наших чанков роняют страницу с SyntaxError.
       target: 'chrome66',
       cssTarget: 'chrome66',
-      outDir: mapVariant === 'ml5' ? 'dist-ml5' : 'dist',
+      outDir: 'dist',
       sourcemap: false,
       chunkSizeWarningLimit: 1200,
       rollupOptions: {
@@ -93,7 +86,7 @@ export default defineConfig(({ mode }) => {
         }
       })
     ],
-    optimizeDeps: { exclude: ['maplibre-gl', 'maplibre-gl5'] },
+    optimizeDeps: { exclude: ['maplibre-gl'] },
     test: {
       environment: 'jsdom',
       include: ['src/**/*.test.ts'],
