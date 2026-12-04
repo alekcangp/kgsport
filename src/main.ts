@@ -2177,8 +2177,6 @@ if (!IS_TV_APK) {
   });
 }
 
-const APK_SIZE_LABEL = '~14 МБ';
-
 /**
  * Версия последнего APK-релиза: подтягиваем из GitHub и показываем в попапе.
  * У анонимного GitHub API лимит 60 запросов в час на IP, поэтому свежий ответ
@@ -2279,7 +2277,7 @@ function openQrPopup(options: QrPopupOptions) {
       <div class="download-popup-qr-frame qr-popup-frame">
         <canvas id="qr-popup-canvas" width="360" height="360" class="download-popup-qr qr-popup-canvas" aria-label="QR-код: ${escapeHtml(options.subtitle)}"></canvas>
       </div>
-      ${options.download ? `<button id="download-popup-btn" class="download-popup-button" type="button">${uiIcon('down')} Загрузить на устройство (${APK_SIZE_LABEL})</button>` : ''}
+      ${options.download ? `<button id="download-popup-btn" class="download-popup-button" type="button">${uiIcon('down')} Загрузить на устройство</button>` : ''}
       <p class="download-popup-hint">${escapeHtml(options.hint)}</p>
     </section>
   `;
