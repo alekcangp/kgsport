@@ -837,6 +837,7 @@ function renderGallery(tracks: Track[]) {
               </div>
             </div>
           </div>
+          <div id="install-hint" class="install-hint-slot"></div>
 
         </div>
         </section>
@@ -862,6 +863,7 @@ function renderGallery(tracks: Track[]) {
       </main>
     </div>`;
 
+  renderInstallHint();
   document.getElementById('show-routes')!.addEventListener('click', () => showScreen('routes'));
   document.getElementById('show-home')!.addEventListener('click', () => goHomeFromRoutes());
 
@@ -2363,48 +2365,75 @@ function formatStepHtml(text: string): string {
   return escapeHtml(text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
 }
 
-/** Отметка о закрытой подсказке установки: второй раз не показываем. */
-const INSTALL_TOAST_STORAGE_KEY = 'kgsport:install-toast-dismissed';
-
-let installToastShown = false;
-
 /**
- * Всплывающая подсказка внизу сайта: как поставить веб-приложение на телефон.
- * Текст свой для iPhone и Android; на компьютере и в уже установленном
- * приложении подсказка не нужна.
+ * Строка «Установите веб-приложение» внизу главного экрана. Стоит в потоке
+ * страницы, поэтому ничего не перекрывает. На компьютере и в уже
+ * установленном приложении строка не нужна.
  */
-function showInstallToast() {
-  if (installToastShown) return;
-  const platform = detectPhonePlatform();
-  if (platform === 'other') return;
+function renderInstallHint() {
+  const host = document.getElementById('install-hint');
+  if (!host) return;
+  host.innerHTML = '';
+  if (detectPhonePlatform() === 'other') return;
   if (window.matchMedia('(display-mode: standalone)').matches) return;
   if ((navigator as Navigator & { standalone?: boolean }).standalone) return;
-  try {
-    if (localStorage.getItem(INSTALL_TOAST_STORAGE_KEY)) return;
-  } catch { /* приватный режим — показываем как обычно */ }
 
-  const step = installSteps()[0];
-  if (!step) return;
-  installToastShown = true;
+  const hint = document.createElement('button');
+  hint.className = 'install-hint';
+  hint.type = 'button';
+  hint.innerHTML = `<span>Установите веб-приложение</span>${uiIcon('northeast')}`;
+  hint.addEventListener('click', openInstallPopup);
+  host.appendChild(hint);
+}
 
-  const toast = document.createElement('div');
-  toast.className = 'install-toast';
-  toast.setAttribute('role', 'note');
-  toast.innerHTML = `
-    <div class="install-toast-body">
-      <strong class="install-toast-title">Установите веб-приложение</strong>
-      <p class="install-toast-text">${formatStepHtml(step.text)}</p>
-    </div>
-    <button class="install-toast-close" type="button" aria-label="Закрыть подсказку">${uiIcon('close')}</button>
+/** Попап с инструкцией: шаги для телефона, с которого открыт сайт. */
+function openInstallPopup() {
+  closeActiveDownloadPopup?.();
+  const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+  const steps = installSteps().map((step) => `
+    <li class="install-step">
+      ${step.title ? `<strong class="install-step-title">${escapeHtml(step.title)}</strong>` : ''}
+      <p class="install-step-text">${formatStepHtml(step.text)}</p>
+    </li>
+  `).join('');
+
+  const overlay = document.createElement('div');
+  overlay.id = 'download-popup-overlay';
+  overlay.className = 'download-popup-overlay';
+  overlay.innerHTML = `
+    <section id="download-popup" class="download-popup install-popup" role="dialog" aria-modal="true" aria-labelledby="download-popup-title">
+      <button id="download-popup-close" class="download-popup-close" type="button" aria-label="Закрыть окно">
+        ${uiIcon('close')}
+      </button>
+      <span class="download-popup-eyebrow">НА ТЕЛЕФОН</span>
+      <h2 id="download-popup-title" class="download-popup-title">Установите веб-приложение</h2>
+      <ol class="install-steps">${steps}</ol>
+    </section>
   `;
 
-  const close = () => {
-    toast.classList.add('install-toast-hide');
-    try { localStorage.setItem(INSTALL_TOAST_STORAGE_KEY, '1'); } catch { /* приватный режим */ }
-    window.setTimeout(() => toast.remove(), 200);
+  document.body.appendChild(overlay);
+
+  const closeButton = document.getElementById('download-popup-close') as HTMLButtonElement;
+  const onEsc = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    closePopup();
   };
-  toast.querySelector('.install-toast-close')?.addEventListener('click', close);
-  document.body.appendChild(toast);
+  const closePopup = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onEsc);
+    if (closeActiveDownloadPopup === closePopup) closeActiveDownloadPopup = null;
+    if (previouslyFocused?.isConnected) previouslyFocused.focus();
+  };
+  closeActiveDownloadPopup = closePopup;
+
+  closeButton.addEventListener('click', closePopup);
+  overlay.addEventListener('click', (event) => {
+    if (event.target === overlay) closePopup();
+  });
+  document.addEventListener('keydown', onEsc);
+  closeButton.focus();
 }
 
 /** Делает плитку с маленьким QR-кодом кнопкой: по клику открывается крупный код. */
@@ -2745,8 +2774,4 @@ async function init() {
 
 installRemoteNavigation();
 void init();
-
-// Подсказку об установке показываем с небольшой задержкой, чтобы она не
-// перекрывала первый экран сразу при загрузке.
-window.setTimeout(showInstallToast, 2500);
-
+
