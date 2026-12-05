@@ -9,7 +9,7 @@ export const SITE_URL = 'https://alekcangp.github.io/kgsport/';
  * Файл лежит в GitHub Releases: в APK встроена сборка с maplibre 6 — она
  * работает заметно плавнее на ТВ.
  */
-export const ANDROID_URL = 'https://github.com/alekcangp/kgapk/releases/latest/download/app-release.apk';
+export const ANDROID_URL = 'https://github.com/alekcangp/kgapk/releases/latest/download/kgsport.apk';
 
 /**
  * Версия APK-релиза, которую видно в попапе «Приложение для Android».
