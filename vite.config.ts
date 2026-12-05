@@ -67,7 +67,10 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,svg,png,woff2,json,kml,gpx,mjs,webmanifest}'],
-          globIgnores: ['manifest.webmanifest', 'assets/maplibre-gl-*.js'],
+          // Чанк maplibre обязан попадать в precache: без него офлайн-запуск
+          // трассы падает на dynamic import, а после деплоя старая страница
+          // просит уже удалённый хэш. Runtime-кэш ниже — второй уровень.
+          globIgnores: ['manifest.webmanifest'],
           runtimeCaching: [
             {
               urlPattern: /\/assets\/maplibre-gl-[^/]+\.js$/,

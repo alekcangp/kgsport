@@ -12,16 +12,55 @@ import { registerSW } from 'virtual:pwa-register';
 
 registerSW({ immediate: true });
 
+/** Ошибка загрузки самого модуля карты: её нельзя показывать как ошибку трека. */
+class MapModuleLoadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MapModuleLoadError';
+  }
+}
+
+/** Отметка о перезагрузке ради свежего хэша чанков (одна на сессию). */
+const MAP_RELOAD_STORAGE_KEY = 'kgsport:map-reload';
+
+/**
+ * Один раз за сессию перезагружает страницу. После деплоя уже загруженная
+ * страница может ссылаться на удалённый хэш чанка maplibre — новая разметка
+ * укажет на существующий файл. Повторной перезагрузки не будет.
+ */
+function reloadForFreshAssets(): boolean {
+  // Офлайн перезагрузка ничего не починит — сразу показываем плашку.
+  if (navigator.onLine === false) return false;
+  try {
+    if (sessionStorage.getItem(MAP_RELOAD_STORAGE_KEY)) return false;
+    sessionStorage.setItem(MAP_RELOAD_STORAGE_KEY, '1');
+  } catch {
+    return false;
+  }
+  window.location.reload();
+  return true;
+}
+
 let maplibrePromise: Promise<typeof import('maplibre-gl')> | null = null;
 function loadMaplibre() {
-  maplibrePromise ??= import('maplibre-gl').then((module) => {
-    // Worker в обоих вариантах (maplibre 6 и 5) — собранный под Chromium 66
-    // IIFE-файл из public/: встроенный воркер maplibre использует современный
-    // синтаксис и на Android 9 падает.
-    const setWorkerUrl = (module as unknown as { setWorkerUrl?: (url: string) => void }).setWorkerUrl;
-    setWorkerUrl?.('./maplibre-gl-worker.mjs');
-    return module;
-  });
+  maplibrePromise ??= import('maplibre-gl')
+    .then((module) => {
+      // Worker в обоих вариантах (maplibre 6 и 5) — собранный под Chromium 66
+      // IIFE-файл из public/: встроенный воркер maplibre использует современный
+      // синтаксис и на Android 9 падает.
+      const setWorkerUrl = (module as unknown as { setWorkerUrl?: (url: string) => void }).setWorkerUrl;
+      setWorkerUrl?.('./maplibre-gl-worker.mjs');
+      // Модуль загрузился — снимаем защиту, чтобы следующий деплой снова мог
+      // починиться перезагрузкой.
+      try { sessionStorage.removeItem(MAP_RELOAD_STORAGE_KEY); } catch { /* приватный режим */ }
+      return module;
+    })
+    .catch((error: unknown) => {
+      // Отказ не кэшируем: следующий вызов должен попробовать снова.
+      maplibrePromise = null;
+      const message = error instanceof Error ? error.message || error.name : String(error);
+      throw new MapModuleLoadError(message);
+    });
   return maplibrePromise;
 }
 
@@ -561,7 +600,10 @@ function scheduleTileWarmup(tracks: Track[]) {
       void warmTileCache(urls.slice(start, start + limit), 5, limit).then((warmed) => {
         // Ничего не скачалось (офлайн) — порцию не сдвигаем, повторим в следующий раз.
         if (!warmed) return;
-        const next = start + limit;
+        // Сдвигаем ровно на скачанное: если часть тайлов не пришла, они не выпадут
+        // из цикла. Последняя порция завершает проход, даже если что-то не скачалось.
+        const reachedEnd = start + limit >= urls.length;
+        const next = reachedEnd || warmed >= limit ? start + limit : start + warmed;
         writeTileWarmupState(next >= urls.length
           ? { offset: 0, doneAt: Date.now() }
           : { offset: next, doneAt: 0 });
@@ -950,6 +992,10 @@ const MAP_FALLBACK_TEXT = {
     title: 'Не удалось загрузить карту',
     text: 'Проверьте подключение к интернету. Если карта не появится, профиль высот и данные маршрута всё равно доступны.',
   },
+  mapModule: {
+    title: 'Не удалось загрузить карту',
+    text: 'Модуль карты не загрузился: обычно это значит, что сайт обновился или пропала связь. Обновите страницу; профиль высот и данные маршрута работают.',
+  },
   timeout: {
     title: 'Карта не загрузилась за 10 секунд',
     text: 'Обычно это значит, что нет связи с сервером снимков или видеоускорение недоступно. Попробуйте открыть трассу ещё раз; профиль высот работает.',
@@ -1065,6 +1111,12 @@ function showViewer(t: Track) {  const requestId = ++viewerRequestId;
   void initViewer(t, requestId).catch((error: unknown) => {
     if (requestId !== viewerRequestId) return;
     console.error('Track loading error:', error);
+    if (error instanceof MapModuleLoadError) {
+      // Старый хэш чанка после деплоя лечится только свежей разметкой.
+      if (reloadForFreshAssets()) return;
+      showMapFallback(MAP_FALLBACK_TEXT.mapModule.title, MAP_FALLBACK_TEXT.mapModule.text, `Ошибка: ${errorText(error)}`);
+      return;
+    }
     showMapFallback(MAP_FALLBACK_TEXT.trackError.title, MAP_FALLBACK_TEXT.trackError.text, `Ошибка: ${errorText(error)}`);
   });
 }
@@ -2203,12 +2255,15 @@ function readApkReleaseCache(): ApkReleaseCache | null {
     const raw = localStorage.getItem(APK_RELEASE_CACHE_KEY);
     if (!raw) return null;
     const cached = JSON.parse(raw) as Partial<ApkReleaseCache> & { at?: unknown };
-    if (typeof cached.tag !== 'string' || !cached.tag) return null;
+    // Пустой tag — запись хранит только время неудачной проверки, чтобы не
+    // дёргать GitHub API при каждом открытии попапа.
+    const tag = typeof cached.tag === 'string' ? cached.tag : '';
     // Раньше в кэше лежало только поле at — время получения версии.
     const checkedAt = typeof cached.checkedAt === 'number'
       ? cached.checkedAt
       : typeof cached.at === 'number' ? cached.at : 0;
-    return { tag: cached.tag, checkedAt };
+    if (!tag && !checkedAt) return null;
+    return { tag, checkedAt };
   } catch {
     return null;
   }
@@ -2225,15 +2280,14 @@ function writeApkReleaseCache(tag: string, checkedAt: number) {
 /** Отмечает попытку запроса, чтобы ошибка сети или лимит не дёргали API при каждой загрузке. */
 function touchApkReleaseCheck(checkedAt: number) {
   const cached = readApkReleaseCache();
-  if (!cached) return;
   try {
-    localStorage.setItem(APK_RELEASE_CACHE_KEY, JSON.stringify({ ...cached, checkedAt }));
+    localStorage.setItem(APK_RELEASE_CACHE_KEY, JSON.stringify({ tag: cached?.tag ?? '', checkedAt }));
   } catch {
-    // без кэша тоже работает — просто спросим GitHub при следующем открытии
+    // localStorage недоступен — тогда да, спросим GitHub при следующем открытии
   }
 }
 
-let apkReleaseVersion: string | null = readApkReleaseCache()?.tag ?? null;
+let apkReleaseVersion: string | null = readApkReleaseCache()?.tag || null;
 /** Открытый попап с версией APK: обновляем подпись, когда пришёл свежий тег. */
 let apkSubtitleEl: HTMLElement | null = null;
 let apkSubtitleText: (() => string) | null = null;
