@@ -2334,6 +2334,79 @@ type QrPopupOptions = {
   liveSubtitle?: () => string;
 };
 
+/** Телефон, с которого открыт сайт: у iPhone и у Android свои шаги установки. */
+function detectPhonePlatform(): 'ios' | 'android' | 'other' {
+  const ua = navigator.userAgent;
+  if (/Android/i.test(ua)) return 'android';
+  if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return 'ios';
+  return 'other';
+}
+
+/** Шаги установки веб-приложения: показываем только для платформы, на которой открыт сайт. */
+function installSteps(): { title?: string; text: string }[] {
+  const iphone = {
+    title: 'iPhone · Safari',
+    text: 'Иконка **«Поделиться»** в нижней панели Safari → **На экран «Домой»** → **«Добавить»**.',
+  };
+  const android = {
+    title: 'Android · Chrome',
+    text: 'Меню **⋮** в правом верхнем углу Chrome → **«Установить приложение»** (или **«Добавить на главный экран»**).',
+  };
+  const platform = detectPhonePlatform();
+  if (platform === 'ios') return [iphone];
+  if (platform === 'android') return [android];
+  return [iphone, android];
+}
+
+/** Экранирует текст подсказки и превращает **выделение** в жирный текст. */
+function formatStepHtml(text: string): string {
+  return escapeHtml(text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+}
+
+/** Отметка о закрытой подсказке установки: второй раз не показываем. */
+const INSTALL_TOAST_STORAGE_KEY = 'kgsport:install-toast-dismissed';
+
+let installToastShown = false;
+
+/**
+ * Всплывающая подсказка внизу сайта: как поставить веб-приложение на телефон.
+ * Текст свой для iPhone и Android; на компьютере и в уже установленном
+ * приложении подсказка не нужна.
+ */
+function showInstallToast() {
+  if (installToastShown) return;
+  const platform = detectPhonePlatform();
+  if (platform === 'other') return;
+  if (window.matchMedia('(display-mode: standalone)').matches) return;
+  if ((navigator as Navigator & { standalone?: boolean }).standalone) return;
+  try {
+    if (localStorage.getItem(INSTALL_TOAST_STORAGE_KEY)) return;
+  } catch { /* приватный режим — показываем как обычно */ }
+
+  const step = installSteps()[0];
+  if (!step) return;
+  installToastShown = true;
+
+  const toast = document.createElement('div');
+  toast.className = 'install-toast';
+  toast.setAttribute('role', 'note');
+  toast.innerHTML = `
+    <div class="install-toast-body">
+      <strong class="install-toast-title">Установите веб-приложение</strong>
+      <p class="install-toast-text">${formatStepHtml(step.text)}</p>
+    </div>
+    <button class="install-toast-close" type="button" aria-label="Закрыть подсказку">${uiIcon('close')}</button>
+  `;
+
+  const close = () => {
+    toast.classList.add('install-toast-hide');
+    try { localStorage.setItem(INSTALL_TOAST_STORAGE_KEY, '1'); } catch { /* приватный режим */ }
+    window.setTimeout(() => toast.remove(), 200);
+  };
+  toast.querySelector('.install-toast-close')?.addEventListener('click', close);
+  document.body.appendChild(toast);
+}
+
 /** Делает плитку с маленьким QR-кодом кнопкой: по клику открывается крупный код. */
 function attachQrTrigger(id: string, onActivate: () => void) {
   const item = document.getElementById(id)?.closest<HTMLElement>('.qr-item');
@@ -2672,4 +2745,8 @@ async function init() {
 
 installRemoteNavigation();
 void init();
+
+// Подсказку об установке показываем с небольшой задержкой, чтобы она не
+// перекрывала первый экран сразу при загрузке.
+window.setTimeout(showInstallToast, 2500);
 
