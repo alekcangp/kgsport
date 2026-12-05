@@ -73,6 +73,7 @@ let currentIdx = 0;
 let dists: number[] = [];
 let viewerRequestId = 0;
 let closeActiveDownloadPopup: (() => void) | null = null;
+const INSTALL_HINT_DISMISSED_KEY = 'kgsport:install-hint-dismissed';
 let homeVideo: HTMLVideoElement | null = null;
 let profileDistanceKm = 0;
 let profileBase: HTMLCanvasElement | null = null;
@@ -151,6 +152,8 @@ const UI_ICONS = {
   minus: '<path d="M5 12h14"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M19.07 4.93l-1.41 1.41M6.34 17.66l-1.41 1.41"/>',
   sprout: '<path d="M12 21v-8"/><path d="M12 13c-3.3 0-6-2.7-6-6 3.3 0 6 2.7 6 6z"/><path d="M12 13c3.3 0 6-2.7 6-6-3.3 0-6 2.7-6 6z"/>',
+  install: '<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M12 7v7m-3-3 3 3 3-3"/><path d="M10 17h4"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
   leaf: '<path d="M5 19c0-8.3 5.7-14 14-14 0 8.3-5.7 14-14 14z"/><path d="M5 19c3.3-4.7 7.3-8 11-9"/>',
   gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M5 12v8a1 1 0 0 0 1 1h4v-9M15 12v9h4a1 1 0 0 0 1-1v-8M12 8v13"/><path d="M12 8C12 5.5 10.5 4 9 4a2 2 0 0 0 0 4M12 8c0-2.5 1.5-4 3-4a2 2 0 0 1 0 4"/>',
 } as const;
@@ -796,6 +799,8 @@ function renderGallery(tracks: Track[]) {
             <span class="header-clock" aria-hidden="true" hidden><span class="header-clock-ghost">88:88</span><span class="header-clock-time">--:--</span></span>
             <span class="header-link"><span class="season-icon">${uiIcon('snowflake')}</span> <span class="season-label">ЗИМНИЙ СЕЗОН</span></span>
           </header>
+
+          <div id="install-hint" class="install-hint-slot"></div>
         <div class="hero-section" aria-labelledby="hero-title">
           <div class="hero-copy">
             <div class="hero-eyebrow"><span class="eyebrow-rule"></span> КРОСС-КАНТРИ · ЛЫЖНЫЕ ГОНКИ</div>
@@ -837,7 +842,6 @@ function renderGallery(tracks: Track[]) {
               </div>
             </div>
           </div>
-          <div id="install-hint" class="install-hint-slot"></div>
 
         </div>
         </section>
@@ -2344,20 +2348,106 @@ function detectPhonePlatform(): 'ios' | 'android' | 'other' {
   return 'other';
 }
 
-/** Шаги установки веб-приложения: показываем только для платформы, на которой открыт сайт. */
-function installSteps(): { title?: string; text: string }[] {
-  const iphone = {
-    title: 'iPhone · Safari',
-    text: 'Иконка **«Поделиться»** в нижней панели Safari → **На экран «Домой»** → **«Добавить»**.',
-  };
-  const android = {
-    title: 'Android · Chrome',
-    text: 'Меню **⋮** в правом верхнем углу Chrome → **«Установить приложение»** (или **«Добавить на главный экран»**).',
-  };
+type InstallGuide = {
+  /** Платформа, для которой собрана инструкция. */
+  platform: string;
+  intro: string;
+  steps: string[];
+  note: string;
+};
+
+/** Приложение уже установлено (PWA открыта с домашнего экрана). */
+function isStandaloneApp(): boolean {
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: fullscreen)').matches ||
+    window.matchMedia('(display-mode: minimal-ui)').matches ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true
+  );
+}
+
+function isInstallHintDismissed(): boolean {
+  try {
+    return localStorage.getItem(INSTALL_HINT_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function dismissInstallHint() {
+  try {
+    localStorage.setItem(INSTALL_HINT_DISMISSED_KEY, '1');
+  } catch {
+    // Приватный режим: подсказка скроется хотя бы до перезагрузки.
+  }
+}
+
+/**
+ * Инструкция для платформы, на которой открыт сайт. На iPhone установка
+ * доступна только в Safari, поэтому для остальных браузеров сначала просим
+ * открыть сайт в Safari.
+ */
+function installGuide(): InstallGuide {
   const platform = detectPhonePlatform();
-  if (platform === 'ios') return [iphone];
-  if (platform === 'android') return [android];
-  return [iphone, android];
+  const ua = navigator.userAgent;
+  const note = 'Приложение открывается без адресной строки и всегда остаётся актуальным.';
+
+  if (platform === 'ios') {
+    const isSafari = /Safari/i.test(ua) && !/(CriOS|FxiOS|EdgiOS|OPiOS|YaBrowser)/i.test(ua);
+    if (!isSafari) {
+      return {
+        platform: 'IPHONE · БРАУЗЕР',
+        intro: 'На iPhone установка доступна только в Safari.',
+        steps: [
+          'Скопируйте адрес сайта и откройте его в **Safari**.',
+          'Нажмите кнопку **«Поделиться»** в нижней панели.',
+          'Выберите **«На экран «Домой»»** и нажмите **«Добавить»**.',
+        ],
+        note,
+      };
+    }
+    return {
+      platform: 'IPHONE · SAFARI',
+      intro: 'Добавьте сайт на главный экран — он откроется как обычное приложение.',
+      steps: [
+        'Нажмите кнопку **«Поделиться»** в нижней панели Safari.',
+        'Пролистайте меню и выберите **«На экран «Домой»»**.',
+        'Нажмите **«Добавить»** — иконка появится на главном экране.',
+      ],
+      note,
+    };
+  }
+
+  if (platform === 'android') {
+    const isChrome = /Chrome\//i.test(ua) && !/(EdgA|OPR|SamsungBrowser|YaBrowser)/i.test(ua);
+    return {
+      platform: isChrome ? 'ANDROID · CHROME' : 'ANDROID · БРАУЗЕР',
+      intro: 'Добавьте сайт на главный экран — он откроется как обычное приложение.',
+      steps: isChrome
+        ? [
+            'Нажмите меню **⋮** в правом верхнем углу Chrome.',
+            'Выберите **«Установить приложение»** или **«Добавить на главный экран»**.',
+            'Подтвердите установку.',
+          ]
+        : [
+            'Откройте меню браузера.',
+            'Найдите **«Установить приложение»** или **«Добавить на главный экран»**.',
+            'Подтвердите установку.',
+          ],
+      note,
+    };
+  }
+
+  return {
+    platform: 'КОМПЬЮТЕР',
+    intro: 'Установка доступна на телефоне или планшете.',
+    steps: [
+      'Откройте сайт на телефоне.',
+      'В меню браузера выберите **«Установить приложение»**.',
+      'Подтвердите установку.',
+    ],
+    note: 'На компьютере сайт работает в обычном браузере.',
+  };
 }
 
 /** Экранирует текст подсказки и превращает **выделение** в жирный текст. */
@@ -2366,35 +2456,52 @@ function formatStepHtml(text: string): string {
 }
 
 /**
- * Строка «Установите веб-приложение» внизу главного экрана. Стоит в потоке
- * страницы, поэтому ничего не перекрывает. На компьютере и в уже
- * установленном приложении строка не нужна.
+ * Строка «Установите веб-приложение» под шапкой главного экрана.
+ * Показываем только на телефоне в браузере: в APK и в уже установленном
+ * приложении подсказка не нужна. Закрытие запоминается в localStorage.
  */
 function renderInstallHint() {
   const host = document.getElementById('install-hint');
   if (!host) return;
   host.innerHTML = '';
-  if (detectPhonePlatform() === 'other') return;
-  if (window.matchMedia('(display-mode: standalone)').matches) return;
-  if ((navigator as Navigator & { standalone?: boolean }).standalone) return;
 
-  const hint = document.createElement('button');
-  hint.className = 'install-hint';
-  hint.type = 'button';
-  hint.innerHTML = `<span>Установите веб-приложение</span>${uiIcon('northeast')}`;
-  hint.addEventListener('click', openInstallPopup);
-  host.appendChild(hint);
+  if (IS_TV_APK || isStandaloneApp() || isInstallHintDismissed()) return;
+  if (detectPhonePlatform() === 'other') return;
+
+  host.innerHTML = `
+    <div class="install-hint" role="group" aria-label="Установка веб-приложения">
+      <button class="install-hint-main" type="button">
+        <span class="install-hint-icon">${uiIcon('install')}</span>
+        <span class="install-hint-text">
+          <strong>Установите веб-приложение</strong>
+          <small>Быстрый доступ с главного экрана</small>
+        </span>
+        <span class="install-hint-arrow">${uiIcon('northeast')}</span>
+      </button>
+      <button class="install-hint-close" type="button" aria-label="Скрыть подсказку">
+        ${uiIcon('close')}
+      </button>
+    </div>
+  `;
+
+  host.querySelector<HTMLButtonElement>('.install-hint-main')?.addEventListener('click', openInstallPopup);
+  host.querySelector<HTMLButtonElement>('.install-hint-close')?.addEventListener('click', () => {
+    dismissInstallHint();
+    host.innerHTML = '';
+  });
 }
 
 /** Попап с инструкцией: шаги для телефона, с которого открыт сайт. */
 function openInstallPopup() {
+  if (IS_TV_APK) return;
   closeActiveDownloadPopup?.();
   const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const guide = installGuide();
 
-  const steps = installSteps().map((step) => `
+  const steps = guide.steps.map((step, index) => `
     <li class="install-step">
-      ${step.title ? `<strong class="install-step-title">${escapeHtml(step.title)}</strong>` : ''}
-      <p class="install-step-text">${formatStepHtml(step.text)}</p>
+      <span class="install-step-num" aria-hidden="true">${index + 1}</span>
+      <p class="install-step-text">${formatStepHtml(step)}</p>
     </li>
   `).join('');
 
@@ -2402,38 +2509,59 @@ function openInstallPopup() {
   overlay.id = 'download-popup-overlay';
   overlay.className = 'download-popup-overlay';
   overlay.innerHTML = `
-    <section id="download-popup" class="download-popup install-popup" role="dialog" aria-modal="true" aria-labelledby="download-popup-title">
+    <section id="download-popup" class="download-popup install-popup" role="dialog" aria-modal="true" aria-labelledby="download-popup-title" aria-describedby="install-popup-lead">
       <button id="download-popup-close" class="download-popup-close" type="button" aria-label="Закрыть окно">
         ${uiIcon('close')}
       </button>
-      <span class="download-popup-eyebrow">НА ТЕЛЕФОН</span>
+      <span class="install-popup-icon" aria-hidden="true">${uiIcon('install')}</span>
+      <span class="download-popup-eyebrow">${escapeHtml(guide.platform)}</span>
       <h2 id="download-popup-title" class="download-popup-title">Установите веб-приложение</h2>
+      <p id="install-popup-lead" class="install-popup-lead">${escapeHtml(guide.intro)}</p>
       <ol class="install-steps">${steps}</ol>
+      <p class="install-popup-note">${uiIcon('check')}<span>${escapeHtml(guide.note)}</span></p>
+      <button id="download-popup-btn" class="download-popup-button" type="button">Понятно</button>
     </section>
   `;
 
   document.body.appendChild(overlay);
 
   const closeButton = document.getElementById('download-popup-close') as HTMLButtonElement;
-  const onEsc = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape') return;
-    event.preventDefault();
-    closePopup();
+  const okButton = document.getElementById('download-popup-btn') as HTMLButtonElement;
+  const focusable = [closeButton, okButton];
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closePopup();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
   };
+
   const closePopup = () => {
     overlay.remove();
-    document.removeEventListener('keydown', onEsc);
+    document.removeEventListener('keydown', onKeyDown);
     if (closeActiveDownloadPopup === closePopup) closeActiveDownloadPopup = null;
     if (previouslyFocused?.isConnected) previouslyFocused.focus();
   };
   closeActiveDownloadPopup = closePopup;
 
   closeButton.addEventListener('click', closePopup);
+  okButton.addEventListener('click', closePopup);
   overlay.addEventListener('click', (event) => {
     if (event.target === overlay) closePopup();
   });
-  document.addEventListener('keydown', onEsc);
-  closeButton.focus();
+  document.addEventListener('keydown', onKeyDown);
+  okButton.focus();
 }
 
 /** Делает плитку с маленьким QR-кодом кнопкой: по клику открывается крупный код. */
