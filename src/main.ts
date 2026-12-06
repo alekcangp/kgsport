@@ -2344,12 +2344,14 @@ function releaseCommitFromBody(body: string): string {
   return match ? match[1].toLowerCase() : '';
 }
 
-/** Версия установленного APK: JS-мост KgsAppVersion либо UA-маркер KgsTV/<версия>. */
+/** Версия установленного APK: JS-мост KgsAppVersion либо UA-маркер KgsTV/<x.y.z>. */
 function installedApkVersion(): string | null {
   const bridged = (window as Window & { KgsAppVersion?: unknown }).KgsAppVersion;
   if (typeof bridged === 'string' && bridged.trim()) return normalizeAppVersion(bridged);
   if (typeof bridged === 'number' && Number.isFinite(bridged)) return normalizeAppVersion(String(bridged));
-  const match = navigator.userAgent.match(/KgsTV\/([0-9][0-9.]*)/);
+  // В оболочке UA заканчивается на KgsTV/2.0 — это маркер WebView, а не
+  // версия APK, поэтому принимаем только полную версию вида 2.2.4.
+  const match = navigator.userAgent.match(/KgsTV\/(\d+\.\d+\.\d+)/);
   return match ? normalizeAppVersion(match[1]) : null;
 }
 
@@ -3020,4 +3022,4 @@ async function init() {
 
 installRemoteNavigation();
 void init();
-
+

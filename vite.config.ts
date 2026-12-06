@@ -6,9 +6,12 @@ import legacy from '@vitejs/plugin-legacy';
 /**
  * Коммит kgsport текущей сборки. Его сравнивает плашка «Обновите приложение»
  * в APK с коммитом, указанным в теле последнего релиза kgapk.
+ *
+ * GITHUB_SHA здесь не годится: APK собирается в репозитории kgapk, и там
+ * это коммит оболочки, а не kgsport — сравнение не совпадало никогда.
  */
 const BUILD_COMMIT = (() => {
-  const fromEnv = process.env.VITE_APP_COMMIT || process.env.GITHUB_SHA;
+  const fromEnv = process.env.VITE_APP_COMMIT;
   if (fromEnv) return fromEnv;
   try {
     return execSync('git rev-parse HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
