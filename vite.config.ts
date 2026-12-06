@@ -1,9 +1,27 @@
+import { execSync } from 'node:child_process';
 import { defineConfig } from 'vitest/config';
 import { VitePWA } from 'vite-plugin-pwa';
 import legacy from '@vitejs/plugin-legacy';
 
+/**
+ * Коммит kgsport текущей сборки. Его сравнивает плашка «Обновите приложение»
+ * в APK с коммитом, указанным в теле последнего релиза kgapk.
+ */
+const BUILD_COMMIT = (() => {
+  const fromEnv = process.env.VITE_APP_COMMIT || process.env.GITHUB_SHA;
+  if (fromEnv) return fromEnv;
+  try {
+    return execSync('git rev-parse HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+  } catch {
+    return '';
+  }
+})();
+
 export default defineConfig(() => {
   return {
+    define: {
+      __KG_COMMIT__: JSON.stringify(BUILD_COMMIT),
+    },
     base: './',
     build: {
       // Android 9 / AOSP WebView — Chromium 66. build.target здесь задавать

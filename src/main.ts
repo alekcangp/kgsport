@@ -74,6 +74,7 @@ let dists: number[] = [];
 let viewerRequestId = 0;
 let closeActiveDownloadPopup: (() => void) | null = null;
 const INSTALL_HINT_DISMISSED_KEY = 'kgsport:install-hint-dismissed';
+const APK_UPDATE_DISMISSED_KEY = 'kgsport:apk-update-dismissed';
 let homeVideo: HTMLVideoElement | null = null;
 let profileDistanceKm = 0;
 let profileBase: HTMLCanvasElement | null = null;
@@ -2252,6 +2253,8 @@ const APK_RELEASE_REVALIDATE_MS = 5 * 60 * 1000;
 
 interface ApkReleaseCache {
   tag: string;
+  /** Коммит kgsport, из которого собран релизный APK (из тела релиза). */
+  commit: string;
   /** Когда последний раз спрашивали GitHub (успешно или нет). */
   checkedAt: number;
 }
@@ -2264,20 +2267,21 @@ function readApkReleaseCache(): ApkReleaseCache | null {
     // Пустой tag — запись хранит только время неудачной проверки, чтобы не
     // дёргать GitHub API при каждом открытии попапа.
     const tag = typeof cached.tag === 'string' ? cached.tag : '';
+    const commit = typeof cached.commit === 'string' ? cached.commit : '';
     // Раньше в кэше лежало только поле at — время получения версии.
     const checkedAt = typeof cached.checkedAt === 'number'
       ? cached.checkedAt
       : typeof cached.at === 'number' ? cached.at : 0;
     if (!tag && !checkedAt) return null;
-    return { tag, checkedAt };
+    return { tag, commit, checkedAt };
   } catch {
     return null;
   }
 }
 
-function writeApkReleaseCache(tag: string, checkedAt: number) {
+function writeApkReleaseCache(tag: string, commit: string, checkedAt: number) {
   try {
-    localStorage.setItem(APK_RELEASE_CACHE_KEY, JSON.stringify({ tag, checkedAt }));
+    localStorage.setItem(APK_RELEASE_CACHE_KEY, JSON.stringify({ tag, commit, checkedAt }));
   } catch {
     // localStorage может быть недоступен — обойдёмся без кэша.
   }
@@ -2287,22 +2291,29 @@ function writeApkReleaseCache(tag: string, checkedAt: number) {
 function touchApkReleaseCheck(checkedAt: number) {
   const cached = readApkReleaseCache();
   try {
-    localStorage.setItem(APK_RELEASE_CACHE_KEY, JSON.stringify({ tag: cached?.tag ?? '', checkedAt }));
+    localStorage.setItem(APK_RELEASE_CACHE_KEY, JSON.stringify({ tag: cached?.tag ?? '', commit: cached?.commit ?? '', checkedAt }));
   } catch {
     // localStorage недоступен — тогда да, спросим GitHub при следующем открытии
   }
 }
 
-let apkReleaseVersion: string | null = readApkReleaseCache()?.tag || null;
+const initialApkRelease = readApkReleaseCache();
+let apkReleaseVersion: string | null = initialApkRelease?.tag || null;
+let apkReleaseCommit: string = initialApkRelease?.commit || '';
 /** Открытый попап с версией APK: обновляем подпись, когда пришёл свежий тег. */
 let apkSubtitleEl: HTMLElement | null = null;
 let apkSubtitleText: (() => string) | null = null;
 
-function applyApkRelease(tag: string) {
-  if (!tag || tag === apkReleaseVersion) return;
+function applyApkRelease(tag: string, commit: string) {
+  if (!tag) return;
+  const changed = tag !== apkReleaseVersion || commit !== apkReleaseCommit;
+  if (!changed) return;
   apkReleaseVersion = tag;
+  apkReleaseCommit = commit;
   // Ссылка могла остаться от уже закрытого попапа — такие не трогаем.
   if (apkSubtitleEl?.isConnected && apkSubtitleText) apkSubtitleEl.textContent = apkSubtitleText();
+  // В APK после ответа GitHub перерисовываем плашку обновления.
+  renderInstallHint();
 }
 
 function refreshApkRelease() {
@@ -2312,13 +2323,82 @@ function refreshApkRelease() {
   touchApkReleaseCheck(checkedAt);
   void fetch(ANDROID_RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } })
     .then((res) => (res.ok ? res.json() : null))
-    .then((data: { tag_name?: unknown } | null) => {
+    .then((data: { tag_name?: unknown; body?: unknown } | null) => {
       const tag = typeof data?.tag_name === 'string' ? data.tag_name.trim() : '';
       if (!tag) return;
-      writeApkReleaseCache(tag, checkedAt);
-      applyApkRelease(tag);
+      const commit = releaseCommitFromBody(typeof data?.body === 'string' ? data.body : '');
+      writeApkReleaseCache(tag, commit, checkedAt);
+      applyApkRelease(tag, commit);
     })
     .catch(() => { /* нет сети — останется версия из кэша */ });
+}
+
+/**
+ * Коммит kgsport, из которого собран APK релиза: workflow kgapk пишет его в
+ * тело релиза («Rebuilt from web source alekcangp/kgsport@abc1234»). Сравнение
+ * с коммитом, вшитым в текущую сборку, точнее номера версии и не требует
+ * нативных изменений в оболочке.
+ */
+function releaseCommitFromBody(body: string): string {
+  const match = body.match(/kgsport@([0-9a-f]{7,40})/i);
+  return match ? match[1].toLowerCase() : '';
+}
+
+/** Версия установленного APK: JS-мост KgsAppVersion либо UA-маркер KgsTV/<версия>. */
+function installedApkVersion(): string | null {
+  const bridged = (window as Window & { KgsAppVersion?: unknown }).KgsAppVersion;
+  if (typeof bridged === 'string' && bridged.trim()) return normalizeAppVersion(bridged);
+  if (typeof bridged === 'number' && Number.isFinite(bridged)) return normalizeAppVersion(String(bridged));
+  const match = navigator.userAgent.match(/KgsTV\/([0-9][0-9.]*)/);
+  return match ? normalizeAppVersion(match[1]) : null;
+}
+
+function normalizeAppVersion(version: string): string {
+  return version.trim().replace(/^v/i, '');
+}
+
+/** Равенство коммитов по префиксу: локально git отдаёт короткий SHA, CI — полный. */
+function commitsMatch(left: string, right: string): boolean {
+  const a = left.trim().toLowerCase();
+  const b = right.trim().toLowerCase();
+  if (!a || !b) return true;
+  return a.startsWith(b) || b.startsWith(a);
+}
+
+/** Сравнение версий по числовым частям: 2.2.4 новее 2.2, 2.2 равно 2.2.0. */
+function isNewerAppVersion(latest: string, current: string): boolean {
+  const a = normalizeAppVersion(latest).split('.').map((part) => Number.parseInt(part, 10) || 0);
+  const b = normalizeAppVersion(current).split('.').map((part) => Number.parseInt(part, 10) || 0);
+  const length = Math.max(a.length, b.length);
+  for (let i = 0; i < length; i += 1) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff !== 0) return diff > 0;
+  }
+  return false;
+}
+
+function dismissedApkUpdate(): string {
+  try {
+    return localStorage.getItem(APK_UPDATE_DISMISSED_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function dismissApkUpdate(tag: string) {
+  try {
+    localStorage.setItem(APK_UPDATE_DISMISSED_KEY, tag);
+  } catch {
+    // Приватный режим: плашка скроется хотя бы до перезагрузки.
+  }
+}
+
+/** Новый релиз APK: другой коммит kgsport (или, без него, более новая версия). */
+function isApkUpdateAvailable(): boolean {
+  if (!apkReleaseVersion || dismissedApkUpdate() === apkReleaseVersion) return false;
+  if (apkReleaseCommit) return !commitsMatch(__KG_COMMIT__, apkReleaseCommit);
+  const current = installedApkVersion();
+  return current ? isNewerAppVersion(apkReleaseVersion, current) : false;
 }
 
 refreshApkRelease();
@@ -2456,16 +2536,20 @@ function formatStepHtml(text: string): string {
 }
 
 /**
- * Строка «Установите веб-приложение» под шапкой главного экрана.
- * Показываем только на телефоне в браузере: в APK и в уже установленном
- * приложении подсказка не нужна. Закрытие запоминается в localStorage.
+ * Строка под шапкой главного экрана: в браузере — «Установите веб-приложение»,
+ * в APK — «Обновите приложение», когда на GitHub вышел новый релиз.
+ * Закрытие запоминается в localStorage (обновление — до следующего релиза).
  */
 function renderInstallHint() {
   const host = document.getElementById('install-hint');
   if (!host) return;
   host.innerHTML = '';
 
-  if (IS_TV_APK || isStandaloneApp() || isInstallHintDismissed()) return;
+  if (IS_TV_APK) {
+    renderAppUpdateHint(host);
+    return;
+  }
+  if (isStandaloneApp() || isInstallHintDismissed()) return;
   if (detectPhonePlatform() === 'other') return;
 
   host.innerHTML = `
@@ -2487,6 +2571,40 @@ function renderInstallHint() {
   host.querySelector<HTMLButtonElement>('.install-hint-main')?.addEventListener('click', openInstallPopup);
   host.querySelector<HTMLButtonElement>('.install-hint-close')?.addEventListener('click', () => {
     dismissInstallHint();
+    host.innerHTML = '';
+  });
+}
+
+/**
+ * Плашка «Обновите приложение» — только для APK, в том же месте и стиле, что
+ * подсказка об установке. Клик скачивает свежий APK (в оболочке ссылку ловит
+ * DownloadListener MainActivity), крестик скрывает плашку до следующего релиза.
+ */
+function renderAppUpdateHint(host: HTMLElement) {
+  if (!apkReleaseVersion || !isApkUpdateAvailable()) return;
+  const latest = apkReleaseVersion;
+
+  host.innerHTML = `
+    <div class="install-hint" role="group" aria-label="Доступно обновление приложения">
+      <button class="install-hint-main" type="button">
+        <span class="install-hint-icon">${uiIcon('install')}</span>
+        <span class="install-hint-text">
+          <strong>Обновите приложение</strong>
+          <small>Доступна версия ${escapeHtml(latest)}</small>
+        </span>
+        <span class="install-hint-arrow">${uiIcon('down')}</span>
+      </button>
+      <button class="install-hint-close" type="button" aria-label="Скрыть уведомление">
+        ${uiIcon('close')}
+      </button>
+    </div>
+  `;
+
+  host.querySelector<HTMLButtonElement>('.install-hint-main')?.addEventListener('click', () => {
+    window.location.href = ANDROID_URL;
+  });
+  host.querySelector<HTMLButtonElement>('.install-hint-close')?.addEventListener('click', () => {
+    dismissApkUpdate(latest);
     host.innerHTML = '';
   });
 }
