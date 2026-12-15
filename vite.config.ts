@@ -55,7 +55,7 @@ export default defineConfig(() => {
         renderLegacyChunks: true,
       }),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: ['og-video.mp4'],
         manifest: {
           name: 'Крутая горка',

@@ -10,8 +10,6 @@ import { ANDROID_RELEASES_API, ANDROID_URL, SITE_URL } from './config';
 import { fetchCurrentTemperature } from './weather';
 import { registerSW } from 'virtual:pwa-register';
 
-registerSW({ immediate: true });
-
 /** Ошибка загрузки самого модуля карты: её нельзя показывать как ошибку трека. */
 class MapModuleLoadError extends Error {
   constructor(message: string) {
@@ -745,6 +743,7 @@ function showScreen(screen: 'home' | 'routes') {
         .finally(() => { delete canvas.dataset.drawing; });
     });
   }
+  maybeApplyServiceWorkerUpdate();
 }
 
 let currentTracks: Track[] = [];
@@ -2187,6 +2186,103 @@ const IS_TV_APK =
 
 if (IS_TV_APK) document.documentElement.classList.add('tv');
 
+/**
+ * Обновления сайта и PWA. Новый service worker ставится в режиме 'prompt' и
+ * ждёт, а страницу перезагружаем только в безопасный момент: не на карте,
+ * не в «круизе» и не при открытом попапе. В APK проверки отключены — его код
+ * обновляется только новым релизом приложения.
+ */
+const SW_UPDATE_CHECK_MS = 5 * 60 * 1000;
+const SW_UPDATE_RETRY_MS = 5 * 1000;
+const SW_UPDATE_MIN_GAP_MS = 30 * 1000;
+
+let swRegistration: ServiceWorkerRegistration | null = null;
+let applyServiceWorkerUpdate: (() => Promise<void>) | null = null;
+let swUpdatePending = false;
+let swUpdateApplying = false;
+let swUpdateRetryTimer: number | null = null;
+let swUpdateCheckTimer: number | null = null;
+let swLastCheckAt = 0;
+
+function canReloadForUpdate(): boolean {
+  if (IS_TV_APK) return false;
+  if (document.visibilityState !== 'visible') return false;
+  if (document.body.classList.contains('map-open')) return false;
+  if (closeActiveDownloadPopup !== null) return false;
+  if (document.getElementById('download-popup')) return false;
+  return true;
+}
+
+function maybeApplyServiceWorkerUpdate() {
+  if (!swUpdatePending || swUpdateApplying || !applyServiceWorkerUpdate) return;
+  if (!canReloadForUpdate()) return;
+  swUpdatePending = false;
+  swUpdateApplying = true;
+  void applyServiceWorkerUpdate().catch(() => {
+    swUpdateApplying = false;
+  });
+}
+
+function ensureUpdateRetryTimer() {
+  if (swUpdateRetryTimer !== null) return;
+  swUpdateRetryTimer = window.setInterval(() => {
+    if (!swUpdatePending) {
+      if (swUpdateRetryTimer !== null) {
+        window.clearInterval(swUpdateRetryTimer);
+        swUpdateRetryTimer = null;
+      }
+      return;
+    }
+    maybeApplyServiceWorkerUpdate();
+  }, SW_UPDATE_RETRY_MS);
+}
+
+function checkForServiceWorkerUpdate(force = false) {
+  if (!swRegistration || IS_TV_APK) return;
+  if (document.visibilityState !== 'visible') return;
+  if (navigator.onLine === false) return;
+  const now = Date.now();
+  if (!force && now - swLastCheckAt < SW_UPDATE_MIN_GAP_MS) return;
+  swLastCheckAt = now;
+  void swRegistration.update().catch(() => {
+    // Нет сети — продолжаем работать на версии из кэша.
+  });
+}
+
+function setupServiceWorkerUpdates() {
+  if (IS_TV_APK) {
+    // В APK service worker нужен только для офлайн-работы; обновления приходят с новым APK.
+    registerSW({ immediate: true });
+    return;
+  }
+  const updateSW = registerSW({
+    immediate: true,
+    onNeedRefresh() {
+      swUpdatePending = true;
+      ensureUpdateRetryTimer();
+      maybeApplyServiceWorkerUpdate();
+    },
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration || IS_TV_APK) return;
+      swRegistration = registration;
+      if (swUpdateCheckTimer !== null) window.clearInterval(swUpdateCheckTimer);
+      swUpdateCheckTimer = window.setInterval(() => checkForServiceWorkerUpdate(true), SW_UPDATE_CHECK_MS);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible') return;
+        maybeApplyServiceWorkerUpdate();
+        checkForServiceWorkerUpdate();
+      });
+      window.addEventListener('online', () => checkForServiceWorkerUpdate());
+    },
+    onRegisterError(error) {
+      console.error('Service worker registration error:', error);
+    },
+  });
+  applyServiceWorkerUpdate = () => updateSW(true);
+}
+
+setupServiceWorkerUpdates();
+
 // Браузерная кнопка «назад»: карта → список трасс → главная. В APK историю
 // разбирает MainActivity через window.KgsBack, поэтому там слушатель не нужен.
 if (!IS_TV_APK) {
@@ -2633,6 +2729,7 @@ function openInstallPopup() {
     document.removeEventListener('keydown', onKeyDown);
     if (closeActiveDownloadPopup === closePopup) closeActiveDownloadPopup = null;
     if (previouslyFocused?.isConnected) previouslyFocused.focus();
+    maybeApplyServiceWorkerUpdate();
   };
   closeActiveDownloadPopup = closePopup;
 
@@ -2731,6 +2828,7 @@ function openQrPopup(options: QrPopupOptions) {
     document.removeEventListener('keydown', onEsc);
     if (closeActiveDownloadPopup === closePopup) closeActiveDownloadPopup = null;
     if (previouslyFocused?.isConnected) previouslyFocused.focus();
+    maybeApplyServiceWorkerUpdate();
   };
   closeActiveDownloadPopup = closePopup;
 
@@ -2812,6 +2910,7 @@ function openDownloadPopup(t: Track) {
     document.removeEventListener('keydown', onEsc);
     if (closeActiveDownloadPopup === closePopup) closeActiveDownloadPopup = null;
     if (previouslyFocused?.isConnected) previouslyFocused.focus();
+    maybeApplyServiceWorkerUpdate();
   };
   closeActiveDownloadPopup = closePopup;
 
