@@ -1178,6 +1178,11 @@ async function initViewer(t: Track, requestId: number) {
           type: 'raster',
           tiles: [IMAGERY_TILES_TEMPLATE],
           tileSize: 256,
+          // При наклоне MapLibre просит тайлы ближе к камере на зум выше.
+          // У Esri выше 17 в этих местах нет снимков — вместо них серая
+          // заглушка «Map data not yet available». Ограничиваем источник,
+          // чтобы такие тайлы растягивались из 17-го зума.
+          maxzoom: 17,
           attribution: 'Imagery © Esri, Maxar, Earthstar Geographics',
         },
         terrain: {
@@ -2176,7 +2181,7 @@ function downloadTrack(file: string) {
 
 /**
  * Признак запуска внутри Android-приложения (ТВ или смартфон): MainActivity
- * добавляет к User-Agent суффикс KgsTV/2.0 и отдаёт нативный мост KgsTheme.
+ * добавляет к User-Agent суффиксы KgsTV/2.0 и KgsApp/<версия> и отдаёт нативный мост KgsTheme.
  * Константа нужна ещё и как маркер APK-сборки: по строке KgsTV workflow
  * релиза в kgapk проверяет, что в www попали веб-ассеты kgsport.
  */
@@ -2205,7 +2210,6 @@ let swUpdateCheckTimer: number | null = null;
 let swLastCheckAt = 0;
 
 function canReloadForUpdate(): boolean {
-  if (IS_TV_APK) return false;
   if (document.visibilityState !== 'visible') return false;
   if (document.body.classList.contains('map-open')) return false;
   if (closeActiveDownloadPopup !== null) return false;
@@ -2251,8 +2255,17 @@ function checkForServiceWorkerUpdate(force = false) {
 
 function setupServiceWorkerUpdates() {
   if (IS_TV_APK) {
-    // В APK service worker нужен только для офлайн-работы; обновления приходят с новым APK.
-    registerSW({ immediate: true });
+    // В APK service worker нужен для офлайн-тайлов. После установки нового APK
+    // старый кэш надо заменить, иначе WebView продолжит отдавать старые файлы.
+    const updateSW = registerSW({
+      immediate: true,
+      onNeedRefresh() {
+        swUpdatePending = true;
+        ensureUpdateRetryTimer();
+        maybeApplyServiceWorkerUpdate();
+      },
+    });
+    applyServiceWorkerUpdate = () => updateSW(true);
     return;
   }
   const updateSW = registerSW({
@@ -2401,14 +2414,9 @@ function releaseCommitFromBody(body: string): string {
   return match ? match[1].toLowerCase() : '';
 }
 
-/** Версия установленного APK: JS-мост KgsAppVersion либо UA-маркер KgsTV/<x.y.z>. */
+/** Версия установленного APK из UA-тега KgsApp/<x.y.z>; KgsTV/2.0 — только маркер APK. */
 function installedApkVersion(): string | null {
-  const bridged = (window as Window & { KgsAppVersion?: unknown }).KgsAppVersion;
-  if (typeof bridged === 'string' && bridged.trim()) return normalizeAppVersion(bridged);
-  if (typeof bridged === 'number' && Number.isFinite(bridged)) return normalizeAppVersion(String(bridged));
-  // В оболочке UA заканчивается на KgsTV/2.0 — это маркер WebView, а не
-  // версия APK, поэтому принимаем только полную версию вида 2.2.4.
-  const match = navigator.userAgent.match(/KgsTV\/(\d+\.\d+\.\d+)/);
+  const match = navigator.userAgent.match(/KgsApp\/(\d+\.\d+\.\d+)/);
   return match ? normalizeAppVersion(match[1]) : null;
 }
 
