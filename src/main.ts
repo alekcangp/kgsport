@@ -852,7 +852,7 @@ function renderGallery(tracks: Track[]) {
           </header>
           <div class="routes-section">
             <div class="section-heading">
-              <div><div class="section-eyebrow"><span>01</span> ВЫБИРАЙ И ВЫХОДИ</div><h2 id="routes-title">Трассы <span>на любой темп</span></h2></div>
+              <div><div class="section-eyebrow"><span>01</span> ВЫБИРАЙ И ВЫХОДИ</div><h2 id="routes-title">Трассы <span>для любого уровня</span></h2></div>
             </div>
             <div id="grid" class="track-grid"></div>
             <div class="routes-footer"><span>КРУТАЯ ГОРКА · ОМСК</span><span>ВСТРЕТИМСЯ НА ТРАССЕ ${uiIcon('northeast')}</span></div>
