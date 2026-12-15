@@ -1195,11 +1195,11 @@ async function initViewer(t: Track, requestId: number) {
     center: [coords[0][0], coords[0][1]],
     zoom: 15,
     minZoom: 13,
-    maxZoom: 16,
+    maxZoom: 17,
     pitch: 45,
     bearing: 0,
     minPitch: 0,
-    maxPitch: 60,
+    maxPitch: 75,
     maxBounds: [[minLng - pad, minLat - pad], [maxLng + pad, maxLat + pad]]
     });
   } catch (error) {
@@ -1313,7 +1313,7 @@ async function initViewer(t: Track, requestId: number) {
   const BEARING_STEP = 15;
   const PITCH_STEP = 10;
   const PITCH_MIN = 0;
-  const PITCH_MAX = 60;
+  const PITCH_MAX = 75;
   const RESET_PITCH = 45;
   let viewBearing = map.getBearing();
   let viewPitch = map.getPitch();
@@ -2452,15 +2452,32 @@ function dismissApkUpdate(tag: string) {
   }
 }
 
-/** Новый релиз APK: другой коммит kgsport (или, без него, более новая версия). */
+/**
+ * Новый релиз APK: другой коммит kgsport или более новая версия приложения.
+ * Версия нужна для релизов, где изменилась только оболочка APK, а веб-код тот же.
+ */
 function isApkUpdateAvailable(): boolean {
   if (!apkReleaseVersion || dismissedApkUpdate() === apkReleaseVersion) return false;
-  if (apkReleaseCommit) return !commitsMatch(__KG_COMMIT__, apkReleaseCommit);
   const current = installedApkVersion();
-  return current ? isNewerAppVersion(apkReleaseVersion, current) : false;
+  const versionNewer = current ? isNewerAppVersion(apkReleaseVersion, current) : false;
+  if (apkReleaseCommit) {
+    return !commitsMatch(__KG_COMMIT__, apkReleaseCommit) || versionNewer;
+  }
+  return versionNewer;
 }
 
 refreshApkRelease();
+
+// В APK приложение может работать днями: перепроверяем релиз по таймеру,
+// при возврате в приложение и при появлении сети. refreshApkRelease сам
+// пропускает частые запросы и тихо переживает отсутствие интернета.
+if (IS_TV_APK) {
+  window.setInterval(() => refreshApkRelease(), APK_RELEASE_REVALIDATE_MS);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshApkRelease();
+  });
+  window.addEventListener('online', () => refreshApkRelease());
+}
 
 /** Подпись под заголовком: версия релиза, которую скачивает QR-код. */
 function apkReleaseLabel(): string {
