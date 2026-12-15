@@ -26,11 +26,10 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
 .profile-canvas { width: 100%; height: 124px; display: block; }
 .profile-canvas[hidden] { display: none; }
 .profile-note { margin: 6px 0 2px; color: rgba(243, 241, 232, .62); font-size: 11px; font-weight: 600; }
-.map-status { position: absolute; z-index: 5; top: 12px; left: 12px; right: 12px; margin: 0; padding: 8px 12px; border: 1px solid rgba(199, 246, 87, .4); border-radius: 3px; background: rgba(10, 23, 19, .9); color: #f3f1e8; font-size: 11px; font-weight: 700; pointer-events: none; }
 /* Плашка вместо пустой области карты: нет WebGL, ошибка стиля или таймаут. */
-.map-fallback { position: absolute; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: 7; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 6%; box-sizing: border-box; text-align: center; background: rgba(10, 23, 19, .86); color: #f3f1e8; }
-.map-fallback-title { color: var(--map-lime); font-size: 2vw; font-size: clamp(15px, 2vw, 20px); font-weight: 900; letter-spacing: -.02em; }
-.map-fallback-text { max-width: 46ch; margin: 0; font-size: 1.4vw; font-size: clamp(11px, 1.4vw, 14px); line-height: 1.5; color: rgba(243, 241, 232, .86); }
+.map-fallback { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(92%, 520px); z-index: 7; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 14px; box-sizing: border-box; border: 1px solid rgba(199, 246, 87, .4); border-radius: 3px; text-align: center; background: rgba(10, 23, 19, .9); color: #f3f1e8; pointer-events: none; }
+.map-fallback-title { color: var(--map-lime); font-size: 13px; font-weight: 900; letter-spacing: -.02em; }
+.map-fallback-text { max-width: 46ch; margin: 0; font-size: 11px; line-height: 1.4; color: rgba(243, 241, 232, .86); }
 .map-fallback-details { max-width: 46ch; margin: 0; font-size: 10px; line-height: 1.4; color: rgba(243, 241, 232, .56); word-break: break-word; }
 .map-fallback-details[hidden] { display: none; }
 
@@ -516,11 +515,6 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
 .section-eyebrow span { color: #739d32; }
 .section-heading h2 { margin: 14px 0 0; font-size: 4vw; font-size: clamp(31px, 4vw, 51px); font-weight: 900; letter-spacing: -.065em; line-height: 1; }
 .section-heading h2 span { color: #c7f657; }
-.route-highlights { display: grid; grid-template-columns: repeat(3, minmax(88px, auto)); gap: 22px; margin-bottom: 2px; }
-.route-highlight { display: flex; flex-direction: column; gap: 6px; white-space: nowrap; }
-.route-highlight > span { color: rgba(226, 232, 240, .7); font-size: 9.5px; font-weight: 800; letter-spacing: .1em; }
-.route-highlight strong { color: #e2e8f0; font-size: 23px; font-weight: 900; line-height: 1; }
-.route-highlight strong i { color: rgba(226, 232, 240, .55); font-size: 13px; font-style: normal; }
 .track-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 17px; margin: 0; }
 .track-card { min-width: 0; overflow: hidden; border: 1px solid rgba(255, 255, 255, .14); background: #1a2e38; cursor: pointer; transition: box-shadow .24s ease, border-color .24s ease; }
 .track-card:hover, .track-card:focus-visible { border-color: #c7d8a6; outline: none; box-shadow: 0 -4px 12px rgba(199, 216, 166, .35), 0 16px 38px rgba(0, 0, 0, .3); }
@@ -626,9 +620,6 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
   .routes-section { padding: 44px max(var(--page-gutter), env(safe-area-inset-right, 0px)) 23px max(var(--page-gutter), env(safe-area-inset-left, 0px)); }
   .section-heading { display: block; margin-bottom: 24px; }
   .section-heading h2 { font-size: 9vw; font-size: clamp(32px, 9vw, 44px); }
-  .route-highlights { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 19px; }
-  .route-highlight > span { font-size: 9px; letter-spacing: .03em; line-height: 1.25; white-space: normal; }
-  .route-highlight strong { font-size: 20px; }
   .track-grid { grid-template-columns: 1fr; gap: 13px; }
   .track-art { height: 180px; aspect-ratio: auto; }
   .track-title-row h3 { font-size: 16px; }
@@ -1256,10 +1247,6 @@ html.legacy .routes-header { position: static; }
   .section-heading { width: 100%; max-width: none; margin: 0 auto 1.6vh; }
   .section-heading h2 { margin-top: .8vh; font-size: 26px; font-size: clamp(26px, 4.2vh, 52px); }
   .section-eyebrow { font-size: 10px; font-size: clamp(10px, 1vh, 13px); letter-spacing: .14em; }
-  .route-highlights { gap: 2.6vh; margin-bottom: 0; }
-  .route-highlight { gap: .5vh; }
-  .route-highlight > span { font-size: 10px; font-size: clamp(10px, .95vh, 12px); }
-  .route-highlight strong { font-size: 18px; font-size: clamp(18px, 2.4vh, 32px); }
   /* 3 × 2: шесть трасс ровно заполняют кадр. */
   .track-grid {
     display: grid;

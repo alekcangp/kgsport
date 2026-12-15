@@ -82,7 +82,6 @@ const logoMotionPreference = window.matchMedia('(prefers-reduced-motion: reduce)
 let sunClockTimer: ReturnType<typeof setInterval> | null = null;
 let weatherTimer: ReturnType<typeof setInterval> | null = null;
 let lastTemperature: number | null = null;
-let mapLoadTimer: number | null = null;
 
 // Dev-предпросмотр времени суток: ?hour=6.5 (фиксированный час) или ?cycle (полный цикл за ~24с).
 const sunPreviewParams = new URLSearchParams(window.location.search);
@@ -617,7 +616,7 @@ function scheduleTileWarmup(tracks: Track[]) {
 }
 
 function destroyMap() {
-  if (mapLoadTimer !== null) { window.clearTimeout(mapLoadTimer); mapLoadTimer = null; }
+  hideMapFallback();
   if (flyRafId !== null) cancelAnimationFrame(flyRafId);
   flyRafId = null;
   isFlying = false;
@@ -828,7 +827,7 @@ function renderGallery(tracks: Track[]) {
           </div>
           <div class="hero-bottom">
             <div class="hero-facts" aria-label="Кратко о трассах">
-              <div class="hero-fact"><strong>${viewableTracks.length}</strong><span>МАРШРУТОВ</span></div>
+              <div class="hero-fact"><strong>${viewableTracks.length}</strong><span>ТРАСС</span></div>
               <div class="hero-fact"><strong>${maxDistanceLabel}<i> км</i></strong><span>МАКС. ДЛИНА</span></div>
               <div class="hero-fact"><strong>${maxAscentM}<i> м</i></strong><span>НАБОР ВЫСОТЫ</span></div>
             </div>
@@ -854,12 +853,7 @@ function renderGallery(tracks: Track[]) {
           </header>
           <div class="routes-section">
             <div class="section-heading">
-              <div><div class="section-eyebrow"><span>01</span> ВЫБИРАЙ И ВЫХОДИ</div><h2 id="routes-title">Маршруты <span>на любой темп</span></h2></div>
-              <div class="route-highlights" aria-label="Краткая информация о трассах">
-                <div class="route-highlight"><span>МАРШРУТОВ</span><strong>${viewableTracks.length}</strong></div>
-                <div class="route-highlight"><span>МАКС. ДЛИНА</span><strong>${maxDistanceLabel} <i>км</i></strong></div>
-                <div class="route-highlight"><span>НАБОР ВЫСОТЫ</span><strong>до ${maxAscentM} <i>м</i></strong></div>
-              </div>
+              <div><div class="section-eyebrow"><span>01</span> ВЫБИРАЙ И ВЫХОДИ</div><h2 id="routes-title">Трассы <span>на любой темп</span></h2></div>
             </div>
             <div id="grid" class="track-grid"></div>
             <div class="routes-footer"><span>КРУТАЯ ГОРКА · ОМСК</span><span>ВСТРЕТИМСЯ НА ТРАССЕ ${uiIcon('northeast')}</span></div>
@@ -878,9 +872,6 @@ function renderGallery(tracks: Track[]) {
   homeVideo = document.getElementById('hero-logo-video') as HTMLVideoElement | null;
 
   const grid = document.getElementById('grid')!;
-  if (viewableTracks.length === 0) {
-    grid.innerHTML = '<p class="routes-empty">Пока нет доступных маршрутов.</p>';
-  }
   for (const t of viewableTracks) {
     const card = document.createElement('div');
     card.className = 'track-card';
@@ -984,32 +975,11 @@ async function drawThumbnail(t: Track) {
   ctx.stroke();
 }
 /** Тексты плашки «карта не показалась» — держим рядом, чтобы править в одном месте. */
+/** Одно короткое сообщение для любой ошибки карты. */
 const MAP_FALLBACK_TEXT = {
-  noWebgl: {
-    title: 'Карта недоступна',
-    text: 'В этом браузере нет WebGL — 3D-карту показать нельзя. Включите аппаратное ускорение в настройках браузера или откройте сайт в другом браузере. Профиль высот и данные маршрута работают.',
-    details: 'WebGL2: нет · WebGL1: нет',
-  },
-  gpu: {
-    title: 'Карта не запустилась',
-    text: 'Видеокарта или браузер не поддерживают WebGL — библиотека карт без него не работает. Профиль высот и данные маршрута работают.',
-    details: 'Ошибка: GPUInitializationError',
-  },
-  mapError: {
-    title: 'Не удалось загрузить карту',
-    text: 'Проверьте подключение к интернету. Если карта не появится, профиль высот и данные маршрута всё равно доступны.',
-  },
-  mapModule: {
-    title: 'Не удалось загрузить карту',
-    text: 'Модуль карты не загрузился: обычно это значит, что сайт обновился или пропала связь. Обновите страницу; профиль высот и данные маршрута работают.',
-  },
-  timeout: {
-    title: 'Карта не загрузилась за 10 секунд',
-    text: 'Обычно это значит, что нет связи с сервером снимков или видеоускорение недоступно. Попробуйте открыть трассу ещё раз; профиль высот работает.',
-  },
-  trackError: {
-    title: 'Не удалось загрузить маршрут',
-    text: 'Вернитесь к списку трасс и попробуйте ещё раз.',
+  error: {
+    title: 'Карта не загрузилась',
+    text: 'Проверьте подключение к интернету. Профиль высот и данные трассы работают.',
   },
 } as const;
 
@@ -1040,6 +1010,14 @@ function detectWebgl(): { webgl2: boolean; webgl1: boolean } {
  * Плашка внутри области карты: шапка, профиль и кнопки остаются рабочими,
  * а вместо пустого тёмного прямоугольника видна причина.
  */
+const MAP_FALLBACK_HIDE_MS = 6000;
+let mapFallbackTimer: number | null = null;
+
+function hideMapFallback() {
+  if (mapFallbackTimer !== null) { window.clearTimeout(mapFallbackTimer); mapFallbackTimer = null; }
+  document.getElementById('map')?.querySelector('.map-fallback')?.remove();
+}
+
 function showMapFallback(title: string, text: string, details?: string) {
   const container = document.getElementById('map');
   if (!container) return;
@@ -1047,7 +1025,7 @@ function showMapFallback(title: string, text: string, details?: string) {
   if (!card) {
     card = document.createElement('div');
     card.className = 'map-fallback';
-    card.setAttribute('role', 'alert');
+    card.setAttribute('role', 'status');
     const heading = document.createElement('strong');
     heading.className = 'map-fallback-title';
     const body = document.createElement('p');
@@ -1068,10 +1046,11 @@ function showMapFallback(title: string, text: string, details?: string) {
     noteEl.textContent = details ?? '';
     noteEl.hidden = !details;
   }
-}
-
-function hideMapFallback() {
-  document.getElementById('map')?.querySelector('.map-fallback')?.remove();
+  if (mapFallbackTimer !== null) window.clearTimeout(mapFallbackTimer);
+  mapFallbackTimer = window.setTimeout(() => {
+    mapFallbackTimer = null;
+    card?.remove();
+  }, MAP_FALLBACK_HIDE_MS);
 }
 
 function showViewer(t: Track) {  const requestId = ++viewerRequestId;
@@ -1094,7 +1073,7 @@ function showViewer(t: Track) {  const requestId = ++viewerRequestId;
         </div>
         <div class="map-actions"><button id="locate" class="map-action map-action-icon" type="button" aria-label="Моё местоположение" aria-pressed="false" title="Моё местоположение">${uiIcon('locate')}</button><button id="cruise" class="map-action map-action-primary" type="button">${uiIcon('play')} Круиз</button><button id="download" class="map-action" type="button">${uiIcon('down')} ${fileFormat}</button></div>
       </header>
-      <div id="map" class="track-map" tabindex="0" aria-label="Карта маршрута"><p id="map-status" class="map-status" role="status" hidden></p><p id="geo-status" class="geo-status" role="status" aria-live="polite" hidden></p><div class="map-orient" role="group" aria-label="Вид карты"><button id="zoom-in" class="map-orient-btn map-orient-zoom-in" type="button" aria-label="Приблизить" title="Приблизить">${uiIcon('plus')}</button><button id="zoom-out" class="map-orient-btn map-orient-zoom-out" type="button" aria-label="Отдалить" title="Отдалить">${uiIcon('minus')}</button><button id="view-up" class="map-orient-btn map-orient-up" type="button" aria-label="Наклонить выше" title="Наклонить выше">${uiIcon('tiltUp')}</button><button id="view-left" class="map-orient-btn map-orient-left" type="button" aria-label="Повернуть влево" title="Повернуть влево">${uiIcon('rotateLeft')}</button><button id="view-reset" class="map-orient-btn map-orient-center" type="button" aria-label="Сбросить вид" title="Сбросить вид">${uiIcon('compass')}</button><button id="view-right" class="map-orient-btn map-orient-right" type="button" aria-label="Повернуть вправо" title="Повернуть вправо">${uiIcon('rotateRight')}</button><button id="view-down" class="map-orient-btn map-orient-down" type="button" aria-label="Наклонить ниже" title="Наклонить ниже">${uiIcon('tiltDown')}</button></div></div>
+      <div id="map" class="track-map" tabindex="0" aria-label="Карта маршрута"><p id="geo-status" class="geo-status" role="status" aria-live="polite" hidden></p><div class="map-orient" role="group" aria-label="Вид карты"><button id="zoom-in" class="map-orient-btn map-orient-zoom-in" type="button" aria-label="Приблизить" title="Приблизить">${uiIcon('plus')}</button><button id="zoom-out" class="map-orient-btn map-orient-zoom-out" type="button" aria-label="Отдалить" title="Отдалить">${uiIcon('minus')}</button><button id="view-up" class="map-orient-btn map-orient-up" type="button" aria-label="Наклонить выше" title="Наклонить выше">${uiIcon('tiltUp')}</button><button id="view-left" class="map-orient-btn map-orient-left" type="button" aria-label="Повернуть влево" title="Повернуть влево">${uiIcon('rotateLeft')}</button><button id="view-reset" class="map-orient-btn map-orient-center" type="button" aria-label="Сбросить вид" title="Сбросить вид">${uiIcon('compass')}</button><button id="view-right" class="map-orient-btn map-orient-right" type="button" aria-label="Повернуть вправо" title="Повернуть вправо">${uiIcon('rotateRight')}</button><button id="view-down" class="map-orient-btn map-orient-down" type="button" aria-label="Наклонить ниже" title="Наклонить ниже">${uiIcon('tiltDown')}</button></div></div>
       <section class="profile-panel" aria-label="Профиль высот маршрута">
         <div class="profile-heading"><strong>ПРОФИЛЬ ВЫСОТ</strong><span>Нажмите на график или трек, чтобы выбрать точку</span></div>
         <canvas id="profile" class="profile-canvas" tabindex="0" aria-label="Профиль высот: влево-вправо двигают метку, вверх — на карту"></canvas>
@@ -1121,10 +1100,10 @@ function showViewer(t: Track) {  const requestId = ++viewerRequestId;
     if (error instanceof MapModuleLoadError) {
       // Старый хэш чанка после деплоя лечится только свежей разметкой.
       if (reloadForFreshAssets()) return;
-      showMapFallback(MAP_FALLBACK_TEXT.mapModule.title, MAP_FALLBACK_TEXT.mapModule.text, `Ошибка: ${errorText(error)}`);
+      showMapFallback(MAP_FALLBACK_TEXT.error.title, MAP_FALLBACK_TEXT.error.text, `Ошибка: ${errorText(error)}`);
       return;
     }
-    showMapFallback(MAP_FALLBACK_TEXT.trackError.title, MAP_FALLBACK_TEXT.trackError.text, `Ошибка: ${errorText(error)}`);
+    showMapFallback(MAP_FALLBACK_TEXT.error.title, MAP_FALLBACK_TEXT.error.text, `Ошибка: ${errorText(error)}`);
   });
 }
 
@@ -1177,7 +1156,7 @@ async function initViewer(t: Track, requestId: number) {
   const pad = 0.05;
   const glSupport = detectWebgl();
   if (!glSupport.webgl2 && !glSupport.webgl1) {
-    showMapFallback(MAP_FALLBACK_TEXT.noWebgl.title, MAP_FALLBACK_TEXT.noWebgl.text, MAP_FALLBACK_TEXT.noWebgl.details);
+    showMapFallback(MAP_FALLBACK_TEXT.error.title, MAP_FALLBACK_TEXT.error.text, 'WebGL2: нет · WebGL1: нет');
     return;
   }
 
@@ -1228,9 +1207,9 @@ async function initViewer(t: Track, requestId: number) {
     console.error('Map creation error:', error);
     const name = error instanceof Error ? error.name : '';
     if (name === 'GPUInitializationError') {
-      showMapFallback(MAP_FALLBACK_TEXT.gpu.title, MAP_FALLBACK_TEXT.gpu.text, MAP_FALLBACK_TEXT.gpu.details);
+      showMapFallback(MAP_FALLBACK_TEXT.error.title, MAP_FALLBACK_TEXT.error.text, 'Ошибка: GPUInitializationError');
     } else {
-      showMapFallback(MAP_FALLBACK_TEXT.trackError.title, MAP_FALLBACK_TEXT.trackError.text, `Ошибка: ${errorText(error)}`);
+      showMapFallback(MAP_FALLBACK_TEXT.error.title, MAP_FALLBACK_TEXT.error.text, `Ошибка: ${errorText(error)}`);
     }
     return;
   }
@@ -1239,8 +1218,7 @@ async function initViewer(t: Track, requestId: number) {
   // Пока стиль не загрузился, любая ошибка карты означает пустой экран — показываем
   // причину. После успешного load карта работает, и ошибки тайлов дают только статус.
   let mapLoaded = false;
-  let mapFallbackKind: 'error' | 'timeout' | null = null;
-  let mapStatusShown = false;
+  let mapFallbackKind: 'error' | null = null;
   map.on('error', (event: unknown) => {
     console.error('Map error:', event);
     // До первой загрузки стиля любая ошибка означает пустой экран — показываем причину.
@@ -1249,29 +1227,12 @@ async function initViewer(t: Track, requestId: number) {
       mapFallbackKind = 'error';
       const original = (event as { error?: unknown })?.error;
       const message = original ? errorText(original) : '';
-      showMapFallback(MAP_FALLBACK_TEXT.mapError.title, MAP_FALLBACK_TEXT.mapError.text, message ? `Ошибка: ${message}` : undefined);
-      return;
+      showMapFallback(MAP_FALLBACK_TEXT.error.title, MAP_FALLBACK_TEXT.error.text, message ? `Ошибка: ${message}` : undefined);
     }
-    // После загрузки карта работает: отдельные тайлы могли не прийти — только статус.
-    if (mapStatusShown) return;
-    mapStatusShown = true;
-    const status = document.getElementById('map-status');
-    if (!status) return;
-    status.hidden = false;
-    status.textContent = 'Часть карты не загрузилась. Проверьте подключение к интернету.';
   });
   map.once('load', () => {
     mapLoaded = true;
-    if (mapLoadTimer !== null) { window.clearTimeout(mapLoadTimer); mapLoadTimer = null; }
-    if (mapFallbackKind === 'timeout') { hideMapFallback(); mapFallbackKind = null; }
   });
-  if (mapLoadTimer !== null) window.clearTimeout(mapLoadTimer);
-  mapLoadTimer = window.setTimeout(() => {
-    mapLoadTimer = null;
-    if (mapLoaded || mapFallbackKind !== null) return;
-    mapFallbackKind = 'timeout';
-    showMapFallback(MAP_FALLBACK_TEXT.timeout.title, MAP_FALLBACK_TEXT.timeout.text);
-  }, 10000);
 
   const cruiseButton = document.getElementById('cruise') as HTMLButtonElement;
   const setCruiseState = (active: boolean) => {
