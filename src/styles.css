@@ -722,6 +722,7 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
   margin: auto;
   width: 100%; width: min(100%, 360px);
   max-height: 100%;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 34px 30px 26px;
   border: 1px solid #d9ded2;
@@ -1294,7 +1295,9 @@ html.legacy .qr-item:focus { outline: 2px solid #c7f657; outline-offset: 4px; bo
 .qr-popup-frame {
   box-sizing: border-box;
   width: 78vw;
-  max-width: 360px;
+  /* Не шире содержимого попапа: 360px в колонке 358px давали 2px вылета
+     и горизонтальную прокрутку. */
+  max-width: 100%;
   height: auto;
   padding: 12px;
 }
