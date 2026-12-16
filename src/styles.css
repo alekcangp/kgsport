@@ -149,8 +149,14 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
 .map-view #map { height: auto; min-height: 200px; }
 .profile-panel { z-index: 1; flex: 0 0 auto; padding: 9px var(--page-pad) 7px; background: var(--map-forest); color: var(--map-paper); }
 .profile-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 7px; }
-.profile-heading strong { color: var(--map-lime); font-size: 9.5px; font-weight: 900; letter-spacing: .13em; }
-.profile-heading > span { color: rgba(243, 241, 232, .64); font-size: 10px; }
+.profile-heading strong { color: var(--map-lime); font-size: 9.5px; font-weight: 900; letter-spacing: .13em; white-space: nowrap; }
+.profile-hint { color: rgba(243, 241, 232, .64); font-size: 10px; }
+/* Легенда окраски линии: те же цвета, что у сегментов трассы (Okabe–Ito в main.ts). */
+.profile-legend { display: inline-flex; align-items: center; gap: 5px; color: rgba(243, 241, 232, .74); font-size: 10px; white-space: nowrap; }
+.profile-legend .slope-key { width: 14px; height: 3px; border-radius: 2px; }
+.profile-legend .slope-ascent { background: var(--oi-vermillion); }
+.profile-legend .slope-flat { background: var(--oi-yellow); }
+.profile-legend .slope-descent { background: var(--oi-sky-blue); }
 .map-view .profile-canvas { width: 100%; height: 96px; display: block; cursor: crosshair; touch-action: none; }
 .map-view .profile-canvas:focus-visible { outline: 2px solid var(--map-lime); outline-offset: 2px; }
 .map-view .maplibregl-ctrl-group { overflow: hidden; border: 1px solid rgba(199, 246, 87, .3); border-radius: 3px; background: rgba(10, 23, 19, .9); box-shadow: 0 2px 12px rgba(0, 0, 0, .25); }
@@ -188,8 +194,9 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
   .track-map { min-height: 0; flex: 1 1 0; }
   .map-view #map { min-height: 0; }
   .profile-panel { padding: 8px 12px max(6px, env(safe-area-inset-bottom, 0px)); }
-  .profile-heading { align-items: flex-start; }
-  .profile-heading > span { max-width: 58%; font-size: 9px; text-align: right; }
+  .profile-heading { align-items: flex-start; flex-wrap: wrap; row-gap: 2px; }
+  .profile-legend { order: 2; margin-left: auto; font-size: 9.5px; }
+  .profile-heading > .profile-hint { order: 3; flex: 1 1 100%; max-width: none; font-size: 9px; text-align: left; }
   .map-view .profile-canvas { height: 76px; touch-action: none; }
   .map-view .maplibregl-ctrl-bottom-left { bottom: 3px; left: 3px; }
   .map-view .maplibregl-ctrl-bottom-right { right: 3px; bottom: 3px; }
@@ -210,7 +217,7 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
   .map-stat strong { font-size: 12px; }
   .profile-panel { padding-top: 4px; }
   .profile-heading { margin-bottom: 3px; }
-  .profile-heading > span { font-size: 9px; }
+  .profile-legend { font-size: 9px; }
   .map-view .profile-canvas { height: 52px; }
 }
 @media (orientation: landscape) and (max-height: 500px) and (max-width: 1024px) {
@@ -223,7 +230,7 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
   .map-view #map { min-height: 0; }
   .profile-panel { flex: 0 0 auto; padding: 3px 12px max(2px, env(safe-area-inset-bottom, 0px)); }
   .profile-heading { margin-bottom: 2px; }
-  .profile-heading > span { display: none; }
+  .profile-heading > .profile-hint { display: none; }
   .map-view .profile-canvas { height: 32px;height: 11dvh; height: clamp(32px, 11dvh, 48px); touch-action: none; }
   .map-view .maplibregl-ctrl-top-left { top: 4px; left: 4px; }
   .map-view .maplibregl-ctrl-top-right { top: 4px; right: 4px; }
@@ -534,10 +541,12 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
 .track-card-bottom { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 13px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, .12); }
 .track-difficulty { color: rgba(226, 232, 240, .68); font-size: 9px; font-weight: 800; letter-spacing: .08em; }
 .track-difficulty strong { font-size: 10px; font-weight: 900; letter-spacing: .04em; }
+.track-difficulty strong::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: currentColor; vertical-align: 1px; }
 .track-difficulty strong.difficulty-easy { color: #6fe3b0; }
 .track-difficulty strong.difficulty-medium { color: #6ec8f2; }
 .track-difficulty strong.difficulty-advanced { color: #ffc766; }
 .track-difficulty strong.difficulty-hard { color: #ff8f6b; }
+.track-desc { display: -webkit-box; overflow: hidden; min-height: 2.8em; margin: 7px 0 0; color: rgba(226, 232, 240, .74); font-size: 12px; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .track-ascent { flex: 0 0 auto; color: rgba(226, 232, 240, .72); font-size: 11px; font-weight: 900; }
 .track-ascent > .ui-icon { display: inline-block; color: #c7f657; font-size: 12px; }
 .track-ascent i { color: rgba(226, 232, 240, .62); font-size: 10px; font-style: normal; font-weight: 500; }
@@ -1268,6 +1277,7 @@ html.legacy .routes-header { position: static; }
   .track-card-bottom { margin-top: 1.1vh; padding-top: 1vh; }
   .track-difficulty { font-size: 10px; font-size: clamp(10px, .95vh, 12px); }
   .track-difficulty strong { font-size: 12px; font-size: clamp(12px, 1.15vh, 16px); }
+  .track-desc { margin-top: .7vh; font-size: 12px; font-size: clamp(12px, 1.05vh, 15px); }
   .track-ascent { font-size: 11px; font-size: clamp(11px, 1.2vh, 14px); }
   .track-ascent > .ui-icon { font-size: 1.3vh; }
   .track-open { top: .9vh; right: .9vh; width: 26px; width: clamp(26px, 3.4vh, 44px); height: 26px; height: clamp(26px, 3.4vh, 44px); font-size: 1.5vh; }

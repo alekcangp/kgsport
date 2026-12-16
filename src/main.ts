@@ -138,6 +138,7 @@ const SAMPLE_STEP_M = 5;
 const UI_ICONS = {
   snowflake: '<path d="M12 2v20M3.34 7l17.32 10M3.34 17 20.66 7M8 4l4 3 4-3M8 20l4-3 4 3M3 10l4-1 1-4M20 10l-4-1-1-4M3 14l4 1 1 4M20 14l-4 1-1 4"/>',
   northeast: '<path d="M7 17 17 7M8 7h9v9"/>',
+  mountain: '<path d="m2 20 7-12 4.5 8 2.5-4.5L22 20z"/>',
   left: '<path d="M19 12H5m7 7-7-7 7-7"/>',
   down: '<path d="M12 4v16m-7-7 7 7 7-7"/>',
   play: '<path d="m8 5 12 7-12 7z" fill="currentColor" stroke="none"/>',
@@ -754,12 +755,22 @@ let currentTracks: Track[] = [];
 
 /** Уточнённая сложность отдельных трасс: она не всегда совпадает с цифрой категории. */
 const DIFFICULTY_WORD_OVERRIDES: Record<string, string> = {
-  '1A': 'СРЕДНИЙ',
-  '1B': 'БАЗОВЫЙ',
-  '3A': 'ПРОДВИНУТЫЙ',
-  '3B': 'СРЕДНИЙ',
-  '5A': 'ЭКСПЕРТНЫЙ',
-  '5B': 'СРЕДНИЙ',
+  '1A': 'СРЕДНЯЯ',
+  '1B': 'ЛЁГКАЯ',
+  '3A': 'СЛОЖНАЯ',
+  '3B': 'СРЕДНЯЯ',
+  '5A': 'ЭКСПЕРТНАЯ',
+  '5B': 'СРЕДНЯЯ',
+};
+
+/** Короткие описания трасс для карточек: в GPX их нет, поэтому держим здесь. */
+const TRACK_DESCRIPTIONS: Record<string, string> = {
+  '1A': 'Спринт с горкой',
+  '1B': 'Самый простой круг',
+  '3A': 'Тренировочный круг с подъёмами и спусками',
+  '3B': 'Средний круг без резких перепадов',
+  '5A': 'Длинный круг на выносливость, максимальный набор',
+  '5B': 'Короткий вариант 5А: тот же рельеф',
 };
 
 /** Сложность словами: для трасс из списка выше — явное значение, иначе по цифре категории. */
@@ -767,17 +778,17 @@ function difficultyWord(id: string) {
   const override = DIFFICULTY_WORD_OVERRIDES[id];
   if (override) return override;
   const level = Number.parseInt(id, 10);
-  if (level <= 2) return 'БАЗОВЫЙ';
-  if (level <= 4) return 'СРЕДНИЙ';
-  return 'ЭКСПЕРТНЫЙ';
+  if (level <= 2) return 'ЛЁГКАЯ';
+  if (level <= 4) return 'СРЕДНЯЯ';
+  return 'ЭКСПЕРТНАЯ';
 }
 
-/** Цветовая маркировка сложности: зелёный — базовая, синий — средняя, янтарный — продвинутая, красный — экспертная. */
+/** Цветовая маркировка сложности: зелёный — лёгкая, синий — средняя, янтарный — сложная, красный — экспертная. */
 function difficultyLevel(id: string) {
   const word = difficultyWord(id);
-  if (word === 'БАЗОВЫЙ') return 'easy';
-  if (word === 'СРЕДНИЙ') return 'medium';
-  if (word === 'ПРОДВИНУТЫЙ') return 'advanced';
+  if (word === 'ЛЁГКАЯ') return 'easy';
+  if (word === 'СРЕДНЯЯ') return 'medium';
+  if (word === 'СЛОЖНАЯ') return 'advanced';
   return 'hard';
 }
 
@@ -808,14 +819,14 @@ function renderGallery(tracks: Track[]) {
           <div class="hero-copy">
             <div class="hero-eyebrow"><span class="eyebrow-rule"></span> КРОСС-КАНТРИ · ЛЫЖНЫЕ ГОНКИ</div>
             <h1 id="hero-title">ТВОЙ ТЕМП.<br>ТВОЯ <span>ТРАССА.</span></h1>
-            <p class="hero-description">Свежий воздух, снег и маршрут под настроение. Изучай трассы «Крутой горки» и выбирай свою.</p>
+            <p class="hero-description">Свежий воздух, снег и трасса под настроение. Изучай трассы «Крутой горки» и выбирай свою.</p>
             <button id="show-routes" class="primary-cta" type="button">Выбрать трассу ${uiIcon('northeast')}</button>
             <div class="hero-note"><span class="hero-note-line"></span> Твой следующий день на снегу начинается здесь</div>
           </div>
 
           <div class="hero-side">
             <div class="hero-art">
-              <span class="art-label"><span class="art-label-dot"></span> ТВОЯ ЗИМНЯЯ ТОЧКА СТАРТА</span>
+              <span class="art-label"><span class="art-label-dot"></span> ТВОЯ ТОЧКА СТАРТА</span>
               <div class="hero-logo-stage">
                 <div class="art-orbit art-orbit-one"></div>
                 <div class="art-orbit art-orbit-two"></div>
@@ -825,7 +836,7 @@ function renderGallery(tracks: Track[]) {
                   <img class="hero-logo-fallback" src="./og-image.png" alt="" aria-hidden="true">
                 </div>
               </div>
-              <span class="art-coordinate">55°21′52″N &nbsp; 73°12′59″E</span>
+              <span class="art-coordinate">55°21′49″N &nbsp; 73°13′00″E</span>
             </div>
           </div>
           <div class="hero-bottom">
@@ -856,7 +867,7 @@ function renderGallery(tracks: Track[]) {
           </header>
           <div class="routes-section">
             <div class="section-heading">
-              <div><div class="section-eyebrow"><span>01</span> ВЫБИРАЙ И ВЫХОДИ</div><h2 id="routes-title">Трассы <span>для любого уровня</span></h2></div>
+              <div><div class="section-eyebrow"><span>01</span> ВЫБЕРИ ТРАССУ</div><h2 id="routes-title">Трассы <span>для любого уровня</span></h2></div>
             </div>
             <div id="grid" class="track-grid"></div>
             <div class="routes-footer"><span>КРУТАЯ ГОРКА · ОМСК</span><span>ВСТРЕТИМСЯ НА ТРАССЕ ${uiIcon('northeast')}</span></div>
@@ -881,7 +892,9 @@ function renderGallery(tracks: Track[]) {
     card.tabIndex = 0;
     card.setAttribute('role', 'button');
     const distanceLabel = roundedDistanceLabel(t.distanceKm);
-    card.setAttribute('aria-label', `${t.name}, примерно ${distanceLabel} км, уровень ${difficultyWord(t.id).toLowerCase()}, набор высоты ${t.ascentM} метров`);
+    const word = difficultyWord(t.id);
+    const description = TRACK_DESCRIPTIONS[t.id];
+    card.setAttribute('aria-label', `${t.name}, примерно ${distanceLabel} км, сложность — ${word.toLowerCase()}, набор высоты ${t.ascentM} метров`);
     const trackName = escapeHtml(t.name);
     const trackId = escapeHtml(t.id);
     card.innerHTML = `
@@ -891,7 +904,8 @@ function renderGallery(tracks: Track[]) {
       </div>
       <div class="track-card-content">
         <div class="track-title-row"><h3>${trackName} <span class="track-length">~ ${distanceLabel} км</span></h3></div>
-        <div class="track-card-bottom"><span class="track-difficulty">УРОВЕНЬ <strong class="difficulty-${difficultyLevel(t.id)}">${difficultyWord(t.id)}</strong></span><span class="track-ascent">${uiIcon('northeast')} ${t.ascentM} м <i>набор высоты</i></span></div>
+        ${description ? `<p class="track-desc">${escapeHtml(description)}</p>` : ''}
+        <div class="track-card-bottom"><span class="track-difficulty"><strong class="difficulty-${difficultyLevel(t.id)}">${word}</strong></span><span class="track-ascent">${uiIcon('mountain')} ${t.ascentM} м <i>набор высоты</i></span></div>
       </div>`;
     const openTrack = () => showViewer(t);
     card.addEventListener('click', openTrack);
@@ -941,7 +955,7 @@ async function drawThumbnail(t: Track) {
     .find((item) => item.dataset.id === t.id);
   if (!canvas) return;
   const res = await fetch(trackFileUrl(t.file));
-  if (!res.ok) throw new Error(`Не удалось загрузить маршрут ${t.file}: HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`Не удалось загрузить трассу ${t.file}: HTTP ${res.status}`);
   const text = await res.text();
   const coords = await parseCoords(t.file, text);
   const ctx = canvas.getContext('2d')!;
@@ -1081,18 +1095,18 @@ function showViewer(t: Track) {
       <header class="map-toolbar">
         <button id="back" class="map-back" type="button">${uiIcon('left')} К трассам</button>
         <div class="map-track-heading"><h1>${trackName}</h1></div>
-        <div class="map-track-stats" aria-label="Показатели текущей точки маршрута">
+        <div class="map-track-stats" aria-label="Показатели текущей точки трассы">
           <div class="map-stat"><span>УКЛОН</span><strong id="stat-angle">—</strong></div>
           <div class="map-stat"><span>ВЫСОТА</span><strong id="stat-elevation">—</strong></div>
-          <div class="map-stat"><span>РАССТОЯНИЕ</span><strong id="stat-distance">—</strong></div>
+          <div class="map-stat"><span>ПРОЙДЕНО</span><strong id="stat-distance">—</strong></div>
         </div>
-        <div class="map-actions"><button id="locate" class="map-action map-action-icon" type="button" aria-label="Моё местоположение" aria-pressed="false" title="Моё местоположение">${uiIcon('locate')}</button><button id="cruise" class="map-action map-action-primary" type="button">${uiIcon('play')} Круиз</button><button id="download" class="map-action" type="button">${uiIcon('down')} ${fileFormat}</button></div>
+        <div class="map-actions"><button id="locate" class="map-action map-action-icon" type="button" aria-label="Моё местоположение" aria-pressed="false" title="Моё местоположение">${uiIcon('locate')}</button><button id="cruise" class="map-action map-action-primary" type="button" title="Автопроезд по трассе">${uiIcon('play')} Круиз</button><button id="download" class="map-action" type="button">${uiIcon('down')} ${fileFormat}</button></div>
       </header>
-      <div id="map" class="track-map" tabindex="0" aria-label="Карта маршрута"><p id="geo-status" class="geo-status" role="status" aria-live="polite" hidden></p><div class="map-orient" role="group" aria-label="Вид карты"><button id="zoom-in" class="map-orient-btn map-orient-zoom-in" type="button" aria-label="Приблизить" title="Приблизить">${uiIcon('plus')}</button><button id="zoom-out" class="map-orient-btn map-orient-zoom-out" type="button" aria-label="Отдалить" title="Отдалить">${uiIcon('minus')}</button><button id="view-up" class="map-orient-btn map-orient-up" type="button" aria-label="Наклонить выше" title="Наклонить выше">${uiIcon('tiltUp')}</button><button id="view-left" class="map-orient-btn map-orient-left" type="button" aria-label="Повернуть влево" title="Повернуть влево">${uiIcon('rotateLeft')}</button><button id="view-reset" class="map-orient-btn map-orient-center" type="button" aria-label="Сбросить вид" title="Сбросить вид">${uiIcon('compass')}</button><button id="view-right" class="map-orient-btn map-orient-right" type="button" aria-label="Повернуть вправо" title="Повернуть вправо">${uiIcon('rotateRight')}</button><button id="view-down" class="map-orient-btn map-orient-down" type="button" aria-label="Наклонить ниже" title="Наклонить ниже">${uiIcon('tiltDown')}</button></div></div>
-      <section class="profile-panel" aria-label="Профиль высот маршрута">
-        <div class="profile-heading"><strong>ПРОФИЛЬ ВЫСОТ</strong><span>Нажмите на график или трек, чтобы выбрать точку</span></div>
+      <div id="map" class="track-map" tabindex="0" aria-label="Карта трассы"><p id="geo-status" class="geo-status" role="status" aria-live="polite" hidden></p><div class="map-orient" role="group" aria-label="Вид карты"><button id="zoom-in" class="map-orient-btn map-orient-zoom-in" type="button" aria-label="Приблизить" title="Приблизить">${uiIcon('plus')}</button><button id="zoom-out" class="map-orient-btn map-orient-zoom-out" type="button" aria-label="Отдалить" title="Отдалить">${uiIcon('minus')}</button><button id="view-up" class="map-orient-btn map-orient-up" type="button" aria-label="Наклонить выше" title="Наклонить выше">${uiIcon('tiltUp')}</button><button id="view-left" class="map-orient-btn map-orient-left" type="button" aria-label="Повернуть влево" title="Повернуть влево">${uiIcon('rotateLeft')}</button><button id="view-reset" class="map-orient-btn map-orient-center" type="button" aria-label="Сбросить вид" title="Сбросить вид">${uiIcon('compass')}</button><button id="view-right" class="map-orient-btn map-orient-right" type="button" aria-label="Повернуть вправо" title="Повернуть вправо">${uiIcon('rotateRight')}</button><button id="view-down" class="map-orient-btn map-orient-down" type="button" aria-label="Наклонить ниже" title="Наклонить ниже">${uiIcon('tiltDown')}</button></div></div>
+      <section class="profile-panel" aria-label="Профиль высот трассы">
+        <div class="profile-heading"><strong>ПРОФИЛЬ ВЫСОТ</strong><span class="profile-legend"><i class="slope-key slope-ascent"></i>подъём <i class="slope-key slope-flat"></i>ровно <i class="slope-key slope-descent"></i>спуск</span><span class="profile-hint">Нажмите на график или карту, чтобы выбрать точку</span></div>
         <canvas id="profile" class="profile-canvas" tabindex="0" aria-label="Профиль высот: влево-вправо двигают метку, вверх — на карту"></canvas>
-        <p id="profile-note" class="profile-note" role="status" hidden>Высоты для этого маршрута недоступны</p>
+        <p id="profile-note" class="profile-note" role="status" hidden>Высоты для этой трассы недоступны</p>
       </section>
     </div>`;
   document.getElementById('back')!.addEventListener('click', () => { goBackFromMap(); });
@@ -1148,12 +1162,12 @@ async function initViewer(t: Track, requestId: number) {
   currentIdx = 0; isFlying = false;
   const res = await fetch(trackFileUrl(t.file));
   if (requestId !== viewerRequestId) return;
-  if (!res.ok) throw new Error(`Не удалось загрузить маршрут ${t.file}: HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`Не удалось загрузить трассу ${t.file}: HTTP ${res.status}`);
   const text = await res.text();
   if (requestId !== viewerRequestId) return;
   const coords = await parseCoords(t.file, text);
   if (requestId !== viewerRequestId) return;
-  if (coords.length < 2) throw new Error(`В маршруте ${t.file} недостаточно точек`);
+  if (coords.length < 2) throw new Error(`В трассе ${t.file} недостаточно точек`);
   dists = cumulativeDistancesKm(coords);
   updateMarkerStats(true);
   // Профиль не зависит от тайлов карты, поэтому строим его сразу после разбора трека.
@@ -2087,6 +2101,14 @@ function formatKm(km: number): string {
   return kmFormatter.format(km);
 }
 
+/** Расстояние для табло: до километра — в метрах, дальше — километры с одним знаком. */
+const shortKmFormatter = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+function formatDistance(km: number): string {
+  if (km < 1) return `${Math.round(km * 1000)} м`;
+  return `${shortKmFormatter.format(km)} км`;
+}
+
 /** Обновляет показатели текущей точки в тулбаре (не чаще 10 раз в секунду). */
 function updateMarkerStats(force = false) {
   const angleEl = document.getElementById('stat-angle');
@@ -2107,7 +2129,7 @@ function updateMarkerStats(force = false) {
 
   const total = dists[dists.length - 1] ?? 0;
   const km = Math.min(Math.max(profileDistanceKm, 0), total);
-  distanceEl.textContent = `${formatKm(km)} км`;
+  distanceEl.textContent = formatDistance(km);
 
   if (!elevations.length) {
     angleEl.textContent = '—';
@@ -2909,15 +2931,15 @@ function openDownloadPopup(t: Track) {
       <button id="download-popup-close" class="download-popup-close" type="button" aria-label="Закрыть окно">
         ${uiIcon('close')}
       </button>
-      <span class="download-popup-eyebrow">ФАЙЛ МАРШРУТА</span>
-      <h2 id="download-popup-title" class="download-popup-title">Загрузить трек</h2>
+      <span class="download-popup-eyebrow">ФАЙЛ ТРАССЫ</span>
+      <h2 id="download-popup-title" class="download-popup-title">Скачать трассу</h2>
       <p class="download-popup-track">${escapeHtml(t.name)}</p>
       <div class="download-popup-qr-frame">
-        <canvas id="download-qr" width="200" height="200" class="download-popup-qr" role="img" aria-label="QR-код для загрузки ${fileFormat}-маршрута"></canvas>
+        <canvas id="download-qr" width="200" height="200" class="download-popup-qr" role="img" aria-label="QR-код для скачивания файла трассы (${fileFormat})"></canvas>
       </div>
       <button id="download-popup-btn" class="download-popup-button" type="button">
         ${uiIcon('down')}
-        Загрузить на устройство
+        Скачать на устройство
       </button>
       <p class="download-popup-hint">Отсканируйте QR-код камерой телефона</p>
     </section>
