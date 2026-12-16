@@ -999,14 +999,19 @@ let webglSupport: { webgl2: boolean; webgl1: boolean } | null = null;
 /** Проба WebGL на одноразовом canvas: результат кешируется на всю сессию. */
 function detectWebgl(): { webgl2: boolean; webgl1: boolean } {
   if (webglSupport) return webglSupport;
-  const support = { webgl2: false, webgl1: false };
-  try {
-    const canvas = document.createElement('canvas');
-    support.webgl2 = !!(window.WebGL2RenderingContext && canvas.getContext('webgl2'));
-    support.webgl1 = !!(canvas.getContext('webgl') || canvas.getContext('experimental-webgl'));
-  } catch {
-    // Проба не удалась — считаем, что WebGL нет.
-  }
+  // Canvas навсегда отдаёт контекст одного типа: вторая проба на том же
+  // элементе всегда вернёт null. Поэтому каждую версию пробуем на своём canvas.
+  const probe = (contextId: string): boolean => {
+    try {
+      return !!document.createElement('canvas').getContext(contextId);
+    } catch {
+      return false;
+    }
+  };
+  const support = {
+    webgl2: !!window.WebGL2RenderingContext && probe('webgl2'),
+    webgl1: probe('webgl') || probe('experimental-webgl'),
+  };
   webglSupport = support;
   return support;
 }
