@@ -79,6 +79,23 @@ export function haversineKm(a: number[], b: number[]): number {
   return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
+/**
+ * Минимум и максимум ряда чисел. Заменяет `Math.min(...values)` / `Math.max(...values)`:
+ * spread длинного трека переполняет стек вызовов.
+ * Пустой ряд — null.
+ */
+export function minMax(values: readonly number[]): [number, number] | null {
+  if (values.length === 0) return null;
+  let min = values[0];
+  let max = values[0];
+  for (let i = 1; i < values.length; i++) {
+    const value = values[i];
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  return [min, max];
+}
+
 /** Накопительные расстояния по точкам маршрута в километрах. */
 export function cumulativeDistancesKm(coords: number[][]): number[] {
   const result = [0];

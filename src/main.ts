@@ -4,7 +4,7 @@ import type { Map as MapLibreMap, Marker } from 'maplibre-gl';
 import QRCode from 'qrcode';
 import type { Track } from './types';
 import { lineString, nearestPointOnLine } from '@turf/turf';
-import { cumulativeDistancesKm, escapeHtml, haversineKm, isViewableTrackFile, lineCoordinates, positionAtDistance, resolveElevations, slopeAngleAtDistance, trackFileUrl, valueAtDistance } from './track-utils';
+import { cumulativeDistancesKm, escapeHtml, haversineKm, isViewableTrackFile, lineCoordinates, minMax, positionAtDistance, resolveElevations, slopeAngleAtDistance, trackFileUrl, valueAtDistance } from './track-utils';
 import { IMAGERY_TILES_TEMPLATE, imageryTileUrls, TERRAIN_TILES_TEMPLATE, terrainTileUrls, tileBudgetFromEstimate, warmTileCache, type NetworkInformationLike } from './tile-cache';
 import { ANDROID_RELEASES_API, ANDROID_URL, SITE_URL } from './config';
 import { fetchCurrentTemperature } from './weather';
@@ -70,6 +70,8 @@ let elevations: number[] = [];
 let currentIdx = 0;
 let dists: number[] = [];
 let viewerRequestId = 0;
+/** Трасса, открытая на карте: защита от повторной активации той же карточки. */
+let openTrackId: string | null = null;
 let closeActiveDownloadPopup: (() => void) | null = null;
 const INSTALL_HINT_DISMISSED_KEY = 'kgsport:install-hint-dismissed';
 const APK_UPDATE_DISMISSED_KEY = 'kgsport:apk-update-dismissed';
@@ -256,15 +258,15 @@ function syncLogoMotion() {
 
 logoMotionPreference.addEventListener('change', syncLogoMotion);
 
-/**
- * Текущий час суток (0..24). В режиме предпросмотра (?hour / ?cycle) берётся не из системных часов.
- */
 /** Реальный час суток по системным часам (0..24). */
 function realHourOfDay(): number {
   const now = new Date();
   return now.getHours() + now.getMinutes() / 60;
 }
 
+/**
+ * Текущий час суток (0..24). В режиме предпросмотра (?hour / ?cycle) берётся не из системных часов.
+ */
 function currentHourOfDay(): number {
   if (manualCycleStart !== null) {
     const progress = (Date.now() - manualCycleStart) / SUN_CYCLE_DURATION_MS;
@@ -587,7 +589,9 @@ function scheduleTileWarmup(tracks: Track[]) {
 
     tileWarmupStarted = true;
     await whenServiceWorkerControls();
-    if (!navigator.serviceWorker?.controller) return;
+    // Без контроллера кэш не наполнится: снимаем отметку, чтобы прогрев
+    // повторился при следующем запуске или повторе init().
+    if (!navigator.serviceWorker?.controller) { tileWarmupStarted = false; return; }
 
     const budget = await tileWarmupBudget();
     const start = state.offset % urls.length;
@@ -832,11 +836,11 @@ function renderGallery(tracks: Track[]) {
             </div>
             <div class="hero-qr-row">
               <div class="qr-item">
-                <canvas id="site-qr" width="144" height="144" aria-label="QR-код: веб-сайт Крутая горка"></canvas>
+                <canvas id="site-qr" width="144" height="144" role="img" aria-label="QR-код: веб-сайт Крутая горка"></canvas>
                 <span class="qr-caption">Веб-сайт</span>
               </div>
               <div class="qr-item">
-                <canvas id="android-qr" width="144" height="144" aria-label="QR-код: APK-приложение для Android"></canvas>
+                <canvas id="android-qr" width="144" height="144" role="img" aria-label="QR-код: APK-приложение для Android"></canvas>
                 <span class="qr-caption">Скачать</span>
               </div>
             </div>
@@ -951,8 +955,10 @@ async function drawThumbnail(t: Track) {
   ctx.fillRect(0, 0, w, h);
   if (coords.length < 2) return;
   const xs = coords.map(c => c[0]), ys = coords.map(c => c[1]);
-  const minx = Math.min(...xs), maxx = Math.max(...xs);
-  const miny = Math.min(...ys), maxy = Math.max(...ys);
+  const xRange = minMax(xs), yRange = minMax(ys);
+  if (!xRange || !yRange) return;
+  const [minx, maxx] = xRange;
+  const [miny, maxy] = yRange;
   const pad = 8;
   const rangeX = maxx - minx || 1, rangeY = maxy - miny || 1;
   const scale = Math.min((w - 2*pad) / rangeX, (h - 2*pad) / rangeY);
@@ -1052,7 +1058,12 @@ function showMapFallback(title: string, text: string, details?: string) {
   }, MAP_FALLBACK_HIDE_MS);
 }
 
-function showViewer(t: Track) {  const requestId = ++viewerRequestId;
+function showViewer(t: Track) {
+  // Повторная активация карточки (двойной Enter на пульте) не должна
+  // добавлять вторую запись в историю браузера.
+  if (openTrackId === t.id) return;
+  openTrackId = t.id;
+  const requestId = ++viewerRequestId;
   pushHistoryState('map');
   homeVideo = null;
   setThemeColor(ROUTES_THEME_COLOR);
@@ -1096,12 +1107,8 @@ function showViewer(t: Track) {  const requestId = ++viewerRequestId;
   void initViewer(t, requestId).catch((error: unknown) => {
     if (requestId !== viewerRequestId) return;
     console.error('Track loading error:', error);
-    if (error instanceof MapModuleLoadError) {
-      // Старый хэш чанка после деплоя лечится только свежей разметкой.
-      if (reloadForFreshAssets()) return;
-      showMapFallback(MAP_FALLBACK_TEXT.error.title, MAP_FALLBACK_TEXT.error.text, `Ошибка: ${errorText(error)}`);
-      return;
-    }
+    // Старый хэш чанка после деплоя лечится только свежей разметкой.
+    if (error instanceof MapModuleLoadError && reloadForFreshAssets()) return;
     showMapFallback(MAP_FALLBACK_TEXT.error.title, MAP_FALLBACK_TEXT.error.text, `Ошибка: ${errorText(error)}`);
   });
 }
@@ -1111,6 +1118,7 @@ async function returnToGallery() {
   document.body.classList.remove('map-open');
   resetScrollPosition();
   viewerRequestId++;
+  openTrackId = null;
   elevations = [];
   dists = [];
   profileDistanceKm = 0;
@@ -1150,8 +1158,8 @@ async function initViewer(t: Track, requestId: number) {
 
   // no token needed for Esri imagery
   const lngs = coords.map(c => c[0]), lats = coords.map(c => c[1]);
-  const minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
-  const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+  const [minLng, maxLng] = minMax(lngs)!;
+  const [minLat, maxLat] = minMax(lats)!;
   const pad = 0.05;
   const glSupport = detectWebgl();
   if (!glSupport.webgl2 && !glSupport.webgl1) {
@@ -1634,6 +1642,9 @@ async function initViewer(t: Track, requestId: number) {
 
   cruiseToggle = () => {
     if (!isFlying) {
+      // Геолокация и круиз ведут профиль через один и тот же applySeek():
+      // при включённом GPS-слежении каждый фикс перебивал бы прогресс круиза.
+      if (geoActive) stopGeo();
       isFlying = true;
       cruiseDists = dists.length === coords.length ? dists : cumulativeDistancesKm(coords);
       const total = cruiseDists[cruiseDists.length - 1] ?? 0;
@@ -1889,19 +1900,24 @@ function renderTrackSlope(coords: number[][], elevations: number[], dists: numbe
   // Накопительные дистанции между точками GPX (в метрах)
   const distsM = dists.map((km) => km * 1000);
   const totalM = distsM[distsM.length - 1];
-  if (totalM <= 0) return;
+  // NaN/Infinity зациклили бы сэмплирование ниже.
+  if (!Number.isFinite(totalM) || totalM <= 0) return;
 
-  // Сэмплируем трассу каждые SAMPLE_STEP_M метров с линейной интерполяцией высоты
+  // Сэмплируем трассу каждые SAMPLE_STEP_M метров с линейной интерполяцией высоты.
+  // Последний сэмпл ставим ровно на финиш, иначе окраска обрывается за 0–5 м до конца.
   const sampleCoords: number[][] = [];
   const sampleElevs: number[] = [];
   let segIdx = 0;
-  for (let d = 0; d <= totalM; d += SAMPLE_STEP_M) {
-    while (segIdx < distsM.length - 1 && distsM[segIdx + 1] < d) segIdx++;
-    const t = (d - distsM[segIdx]) / (distsM[segIdx + 1] - distsM[segIdx] || 1);
+  for (let d = 0; ; d += SAMPLE_STEP_M) {
+    const at = Math.min(d, totalM);
+    while (segIdx < distsM.length - 1 && distsM[segIdx + 1] < at) segIdx++;
+    const span = distsM[segIdx + 1] - distsM[segIdx];
+    const t = span > 0 ? Math.min(1, Math.max(0, (at - distsM[segIdx]) / span)) : 0;
     const c0 = coords[segIdx], c1 = coords[segIdx + 1] || coords[segIdx];
     sampleCoords.push([c0[0] + (c1[0] - c0[0]) * t, c0[1] + (c1[1] - c0[1]) * t]);
     const nextElev = elevations[segIdx + 1] ?? elevations[segIdx];
     sampleElevs.push(elevations[segIdx] + (nextElev - elevations[segIdx]) * t);
+    if (at >= totalM) break;
   }
 
   // Сглаживаем высоты скользящим средним (окно ±5 сэмплов = 11 точек), чтобы шум GPS не дробил цвета
@@ -1999,7 +2015,9 @@ function renderProfileBase(w: number, h: number): HTMLCanvasElement | null {
   if (!ctx) return null;
   ctx.scale(scale, scale);
 
-  const miny = Math.min(...elevations), maxy = Math.max(...elevations);
+  const elevationRange = minMax(elevations);
+  if (!elevationRange) return null;
+  const [miny, maxy] = elevationRange;
   const range = maxy - miny || 1;
   const total = dists[dists.length - 1] ?? 0;
 
@@ -2140,7 +2158,9 @@ function redrawProfile() {
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   if (profileBase) ctx.drawImage(profileBase, 0, 0, w, h);
 
-  const miny = Math.min(...elevations), maxy = Math.max(...elevations);
+  const elevationRange = minMax(elevations);
+  if (!elevationRange) return;
+  const [miny, maxy] = elevationRange;
   const range = maxy - miny || 1;
   const total = dists[dists.length - 1] ?? 0;
   const km = Math.min(Math.max(profileDistanceKm, 0), total);
@@ -2802,7 +2822,7 @@ function openQrPopup(options: QrPopupOptions) {
       <h2 id="download-popup-title" class="download-popup-title">${escapeHtml(options.title)}</h2>
       <p class="download-popup-track">${escapeHtml(options.subtitle)}</p>
       <div class="download-popup-qr-frame qr-popup-frame">
-        <canvas id="qr-popup-canvas" width="360" height="360" class="download-popup-qr qr-popup-canvas" aria-label="QR-код: ${escapeHtml(options.subtitle)}"></canvas>
+        <canvas id="qr-popup-canvas" width="360" height="360" class="download-popup-qr qr-popup-canvas" role="img" aria-label="QR-код: ${escapeHtml(options.subtitle)}"></canvas>
       </div>
       ${options.download ? `<button id="download-popup-btn" class="download-popup-button" type="button">${uiIcon('down')} Загрузить на устройство</button>` : ''}
       <p class="download-popup-hint">${escapeHtml(options.hint)}</p>
@@ -2888,7 +2908,7 @@ function openDownloadPopup(t: Track) {
       <h2 id="download-popup-title" class="download-popup-title">Загрузить трек</h2>
       <p class="download-popup-track">${escapeHtml(t.name)}</p>
       <div class="download-popup-qr-frame">
-        <canvas id="download-qr" width="200" height="200" class="download-popup-qr" aria-label="QR-код для загрузки ${fileFormat}-маршрута"></canvas>
+        <canvas id="download-qr" width="200" height="200" class="download-popup-qr" role="img" aria-label="QR-код для загрузки ${fileFormat}-маршрута"></canvas>
       </div>
       <button id="download-popup-btn" class="download-popup-button" type="button">
         ${uiIcon('down')}
@@ -2971,8 +2991,17 @@ async function parseCoords(file: string, text: string): Promise<number[][]> {
 const REMOTE_FOCUSABLE = 'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function remoteFocusables(): HTMLElement[] {
-  return Array.from(document.querySelectorAll<HTMLElement>(REMOTE_FOCUSABLE))
+  // Пока открыт попап, стрелки пульта не должны уводить фокус на элементы
+  // под оверлеем: ищем только внутри диалога.
+  const dialog = document.getElementById('download-popup');
+  const root: ParentNode = dialog ?? document;
+  return Array.from(root.querySelectorAll<HTMLElement>(REMOTE_FOCUSABLE))
     .filter((element) => element.offsetWidth > 0 || element.offsetHeight > 0);
+}
+
+/** Открытый попап перекрывает экран: фон не должен ни скроллиться, ни получать фокус. */
+function dialogOpen(): boolean {
+  return document.getElementById('download-popup') !== null;
 }
 
 function moveRemoteFocus(direction: 'up' | 'down' | 'left' | 'right'): boolean {
@@ -3030,7 +3059,7 @@ function installRemoteNavigation() {
     if (target && target.closest('#profile')) return;
     const direction = event.key.slice(5).toLowerCase() as 'up' | 'down' | 'left' | 'right';
     const map = currentMap;
-    if (map && target && target.id === 'map') {
+    if (!dialogOpen() && map && target && target.id === 'map') {
       event.preventDefault();
       const step = Math.max(48, Math.round(Math.min(window.innerWidth, window.innerHeight) * 0.1));
       const offset: [number, number] =
@@ -3045,7 +3074,7 @@ function installRemoteNavigation() {
     event.preventDefault();
     if (moveRemoteFocus(direction)) return;
     // Фокусу идти некуда — прокручиваем страницу, чтобы пульт не «застревал».
-    if (document.body.classList.contains('map-open')) return;
+    if (document.body.classList.contains('map-open') || dialogOpen()) return;
     if (direction === 'up' || direction === 'down') {
       const step = Math.round(window.innerHeight * 0.15);
       window.scrollBy({ top: direction === 'down' ? step : -step, behavior: 'smooth' });
@@ -3058,7 +3087,7 @@ function installRemoteNavigation() {
     if (key !== 'PageDown' && key !== 'PageUp' && key !== 'Home' && key !== 'End') return;
     const target = event.target as HTMLElement | null;
     if (target && target.closest('#profile')) return;
-    if (document.body.classList.contains('map-open')) return;
+    if (document.body.classList.contains('map-open') || dialogOpen()) return;
     event.preventDefault();
     if (key === 'Home') {
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -3093,6 +3122,7 @@ async function init() {
   profileDistanceKm = 0;
   profileBase = null;
   currentIdx = 0;
+  openTrackId = null;
   try {
     const tracks = await loadTracks();
     renderGallery(tracks);

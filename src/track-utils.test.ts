@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cumulativeDistancesKm, escapeHtml, isViewableTrackFile, lineCoordinates, positionAtDistance, resolveElevations, slopeAngleAtDistance, trackFileUrl, valueAtDistance } from './track-utils';
+import { cumulativeDistancesKm, escapeHtml, isViewableTrackFile, lineCoordinates, minMax, positionAtDistance, resolveElevations, slopeAngleAtDistance, trackFileUrl, valueAtDistance } from './track-utils';
 
 describe('escapeHtml', () => {
   it('экранирует HTML-спецсимволы', () => {
@@ -124,6 +124,22 @@ describe('lineCoordinates', () => {
     const dists = cumulativeDistancesKm(coords);
     expect(dists).toHaveLength(4);
     expect(dists[2] - dists[1]).toBeGreaterThan(100);
+  });
+});
+
+describe('minMax', () => {
+  it('находит границы ряда', () => {
+    expect(minMax([3, -1, 7, 0])).toEqual([-1, 7]);
+    expect(minMax([42])).toEqual([42, 42]);
+  });
+
+  it('возвращает null для пустого ряда', () => {
+    expect(minMax([])).toBeNull();
+  });
+
+  it('не переполняет стек на длинном треке', () => {
+    const values = Array.from({ length: 200_000 }, (_, index) => index);
+    expect(minMax(values)).toEqual([0, 199_999]);
   });
 });
 

@@ -31,7 +31,6 @@ npm run preview
 npm run test           # unit-тесты (Vitest)
 npm run test:coverage  # тесты + отчёт о покрытии
 npm run lint           # ESLint
-npm run format         # Prettier
 ```
 
 ## Данные трасс
