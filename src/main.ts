@@ -770,7 +770,7 @@ const TRACK_DESCRIPTIONS: Record<string, string> = {
   '3A': 'Тренировочный круг с подъёмами и спусками',
   '3B': 'Средний круг без резких перепадов',
   '5A': 'Длинный круг на выносливость, максимальный набор',
-  '5B': 'Короткий вариант 5А: тот же рельеф',
+  '5B': 'Средний круг с виражами',
 };
 
 /** Сложность словами: для трасс из списка выше — явное значение, иначе по цифре категории. */
@@ -819,9 +819,9 @@ function renderGallery(tracks: Track[]) {
           <div class="hero-copy">
             <div class="hero-eyebrow"><span class="eyebrow-rule"></span> КРОСС-КАНТРИ · ЛЫЖНЫЕ ГОНКИ</div>
             <h1 id="hero-title">ТВОЙ ТЕМП.<br>ТВОЯ <span>ТРАССА.</span></h1>
-            <p class="hero-description">Свежий воздух, снег и трасса под настроение. Изучай трассы «Крутой горки» и выбирай свою.</p>
+            <p class="hero-description">Свежий воздух и трасса под настроение. Изучай трассы «Крутой горки» и выбирай свою.</p>
             <button id="show-routes" class="primary-cta" type="button">Выбрать трассу ${uiIcon('northeast')}</button>
-            <div class="hero-note"><span class="hero-note-line"></span> Твой следующий день на снегу начинается здесь</div>
+            <div class="hero-note"><span class="hero-note-line"></span> Твой следующий день начинается здесь</div>
           </div>
 
           <div class="hero-side">
@@ -2101,14 +2101,6 @@ function formatKm(km: number): string {
   return kmFormatter.format(km);
 }
 
-/** Расстояние для табло: до километра — в метрах, дальше — километры с одним знаком. */
-const shortKmFormatter = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-
-function formatDistance(km: number): string {
-  if (km < 1) return `${Math.round(km * 1000)} м`;
-  return `${shortKmFormatter.format(km)} км`;
-}
-
 /** Обновляет показатели текущей точки в тулбаре (не чаще 10 раз в секунду). */
 function updateMarkerStats(force = false) {
   const angleEl = document.getElementById('stat-angle');
@@ -2129,7 +2121,7 @@ function updateMarkerStats(force = false) {
 
   const total = dists[dists.length - 1] ?? 0;
   const km = Math.min(Math.max(profileDistanceKm, 0), total);
-  distanceEl.textContent = formatDistance(km);
+  distanceEl.textContent = `${formatKm(km)} км`;
 
   if (!elevations.length) {
     angleEl.textContent = '—';
