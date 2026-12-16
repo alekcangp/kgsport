@@ -927,9 +927,10 @@ function renderGallery(tracks: Track[]) {
     hint: 'Наведите камеру телефона — сайт откроется в браузере',
   }));
   attachQrTrigger('android-qr', () => {
-    // В APK страница живёт днями без перезагрузки, поэтому версию релиза
-    // перепроверяем при открытии попапа (не чаще, чем раз в 5 минут).
-    refreshApkRelease();
+    // Открытие попапа — явный запрос актуальной версии: кэш с прошлой
+    // проверки может быть свежим по времени, но уже устаревшим по факту
+    // (APK переустановили, релиз опубликовали минуту назад).
+    refreshApkRelease(true);
     openQrPopup({
       eyebrow: 'ПРИЛОЖЕНИЕ ДЛЯ ANDROID',
       title: 'Установить на смартфон',
@@ -2359,6 +2360,8 @@ if (!IS_TV_APK) {
  */
 const APK_RELEASE_CACHE_KEY = 'kgsport:apk-release';
 const APK_RELEASE_REVALIDATE_MS = 5 * 60 * 1000;
+/** Принудительная проверка (открытие попапа) — не чаще раза в полминуты. */
+const APK_RELEASE_FORCE_MIN_GAP_MS = 30 * 1000;
 
 interface ApkReleaseCache {
   tag: string;
@@ -2412,6 +2415,9 @@ let apkReleaseCommit: string = initialApkRelease?.commit || '';
 /** Открытый попап с версией APK: обновляем подпись, когда пришёл свежий тег. */
 let apkSubtitleEl: HTMLElement | null = null;
 let apkSubtitleText: (() => string) | null = null;
+/** Запрос версии уже летит: второй не нужен, подпись обновится из первого. */
+let apkReleaseFetching = false;
+let apkReleaseLastAttemptAt = 0;
 
 function applyApkRelease(tag: string, commit: string) {
   if (!tag) return;
@@ -2425,21 +2431,26 @@ function applyApkRelease(tag: string, commit: string) {
   renderInstallHint();
 }
 
-function refreshApkRelease() {
+function refreshApkRelease(force = false) {
+  if (apkReleaseFetching) return;
+  const now = Date.now();
+  if (force && now - apkReleaseLastAttemptAt < APK_RELEASE_FORCE_MIN_GAP_MS) return;
   const cached = readApkReleaseCache();
-  if (cached && Date.now() - cached.checkedAt < APK_RELEASE_REVALIDATE_MS) return;
-  const checkedAt = Date.now();
-  touchApkReleaseCheck(checkedAt);
+  if (!force && cached && now - cached.checkedAt < APK_RELEASE_REVALIDATE_MS) return;
+  apkReleaseFetching = true;
+  apkReleaseLastAttemptAt = now;
+  touchApkReleaseCheck(now);
   void fetch(ANDROID_RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } })
     .then((res) => (res.ok ? res.json() : null))
     .then((data: { tag_name?: unknown; body?: unknown } | null) => {
       const tag = typeof data?.tag_name === 'string' ? data.tag_name.trim() : '';
       if (!tag) return;
       const commit = releaseCommitFromBody(typeof data?.body === 'string' ? data.body : '');
-      writeApkReleaseCache(tag, commit, checkedAt);
+      writeApkReleaseCache(tag, commit, now);
       applyApkRelease(tag, commit);
     })
-    .catch(() => { /* нет сети — останется версия из кэша */ });
+    .catch(() => { /* нет сети — останется версия из кэша */ })
+    .finally(() => { apkReleaseFetching = false; });
 }
 
 /**
