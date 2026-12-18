@@ -33,17 +33,28 @@ type KgsMouseTapWindow = Window & {
   KgsMouseTap?: (viewX: number, viewY: number, button?: number) => string;
   KgsMousePress?: (viewX: number, viewY: number, button?: number) => string;
   KgsMouseEnd?: (viewX: number, viewY: number, button?: number) => string;
+  KgsMouseWheel?: (viewX: number, viewY: number, delta?: number) => string;
 };
 
 const PRESS_TYPES = ['pointerdown', 'mousedown', 'touchstart'];
 const RELEASE_TYPES = ['pointerup', 'mouseup', 'touchend', 'pointercancel', 'touchcancel'];
 const CLICK_TYPES = ['click', 'dblclick', 'contextmenu', 'auxclick'];
 const MOVE_TYPES = ['pointermove', 'mousemove', 'touchmove'];
-const WATCHED_TYPES = [...PRESS_TYPES, ...RELEASE_TYPES, ...CLICK_TYPES, ...MOVE_TYPES];
+const WHEEL_TYPES = ['wheel'];
+const WATCHED_TYPES = [
+  ...PRESS_TYPES,
+  ...RELEASE_TYPES,
+  ...CLICK_TYPES,
+  ...MOVE_TYPES,
+  ...WHEEL_TYPES,
+];
 
 /** Нажатие считается «тем же», если оно было в этой точке недавно. */
 const PRESS_MATCH_PX = 8;
 const PRESS_MATCH_MS = 2500;
+
+/** Колесо: страница уже получила прокрутку — синтетическую не отправляем. */
+const WHEEL_MATCH_MS = 150;
 
 export function installTvMouseDiagnostics(): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -108,6 +119,9 @@ export function installTvMouseDiagnostics(): void {
   let lastPressX = 0;
   let lastPressY = 0;
   let lastPressButton = 0;
+  let lastWheel = 'нет';
+  let lastWheelAt = 0;
+  let syntheticWheels = 0;
 
   const formatAge = (ms: number) => {
     if (!Number.isFinite(ms) || ms < 0) return '—';
@@ -145,6 +159,7 @@ export function installTvMouseDiagnostics(): void {
     lines.push(`up: ${lastUp}`);
     lines.push(`click: ${lastClick}`);
     lines.push(`tap: ${lastTap} (${syntheticTaps})`);
+    lines.push(`wheel: ${lastWheel} (${syntheticWheels})`);
     debugEl.textContent = lines.join('\n');
   };
 
@@ -347,9 +362,37 @@ export function installTvMouseDiagnostics(): void {
     return 'up';
   };
 
+  /**
+   * Колесо мыши из нативного слоя. Страница в правой половине прокрутку
+   * не получает, поэтому отправляем wheel сами — карта так делает зум.
+   */
+  const wheelAt = (rawX: number, rawY: number, rawDelta?: number): string => {
+    const point = toPagePoint(rawX, rawY);
+    if (!point) return 'bad';
+    const delta = Number(rawDelta);
+    const deltaY = Number.isFinite(delta) && delta !== 0 ? delta : -100;
+    // Страница уже прокрутила сама — второй зум не нужен.
+    if (Date.now() - lastWheelAt <= WHEEL_MATCH_MS) return 'own';
+    const target = hitTest(point.x, point.y);
+    if (!target) return 'empty';
+    const init = {
+      ...eventInit(point.x, point.y, 0, 0),
+      deltaX: 0,
+      deltaY,
+      deltaZ: 0,
+      deltaMode: 0,
+    };
+    target.dispatchEvent(new WheelEvent('wheel', init));
+    syntheticWheels += 1;
+    lastWheel = `синт ${Math.round(point.x)},${Math.round(point.y)} ${Math.round(deltaY)} -> ${describeEl(target)}`;
+    scheduleRefresh();
+    return 'wheel';
+  };
+
   (window as KgsMouseTapWindow).KgsMouseTap = tapAt;
   (window as KgsMouseTapWindow).KgsMousePress = pressAt;
   (window as KgsMouseTapWindow).KgsMouseEnd = endAt;
+  (window as KgsMouseTapWindow).KgsMouseWheel = wheelAt;
 
   const onEvent = (event: Event) => {
     const type = event.type;
@@ -383,6 +426,9 @@ export function installTvMouseDiagnostics(): void {
     } else if (RELEASE_TYPES.indexOf(type) >= 0) {
       lastUp = line;
       if (rightHalf && event.isTrusted) rightUp += 1;
+    } else if (WHEEL_TYPES.indexOf(type) >= 0) {
+      lastWheel = line;
+      if (event.isTrusted) lastWheelAt = Date.now();
     } else if (CLICK_TYPES.indexOf(type) >= 0) {
       lastClick = line;
       if (rightHalf && event.isTrusted) rightClick += 1;
