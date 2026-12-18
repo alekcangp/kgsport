@@ -8,7 +8,7 @@ import { cumulativeDistancesKm, escapeHtml, haversineKm, isViewableTrackFile, li
 import { IMAGERY_TILES_TEMPLATE, imageryTileUrls, TERRAIN_TILES_TEMPLATE, terrainTileUrls, tileBudgetFromEstimate, warmTileCache, type NetworkInformationLike } from './tile-cache';
 import { ANDROID_RELEASES_API, ANDROID_URL, SITE_URL } from './config';
 import { fetchCurrentTemperature } from './weather';
-import { installTvMouseCoordinateFix } from './tv-mouse';
+import { installTvMouseDiagnostics } from './tv-mouse';
 import { registerSW } from 'virtual:pwa-register';
 
 /** Ошибка загрузки самого модуля карты: её нельзя показывать как ошибку трека. */
@@ -2237,7 +2237,7 @@ const IS_TV_APK =
 
 if (IS_TV_APK) {
   document.documentElement.classList.add('tv');
-  installTvMouseCoordinateFix();
+  installTvMouseDiagnostics();
 }
 
 /**
