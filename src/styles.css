@@ -784,6 +784,30 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
   font-size: 13px;
   font-weight: 700;
 }
+/* Строка с адресом сайта и значком «Поделиться». */
+.download-popup-meta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 7px 0 20px;
+}
+.download-popup-meta .download-popup-track { margin: 0; }
+.download-popup-share {
+  display: inline-grid;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid #d9ded2;
+  border-radius: 8px;
+  background: #fff;
+  color: #1d3525;
+  cursor: pointer;
+}
+.download-popup-share .ui-icon { width: 16px; height: 16px; }
+.download-popup-share:focus-visible,
+html.legacy .download-popup-share:focus { outline: 2px solid #c7f657; outline-offset: 2px; }
 .download-popup-qr-frame {
   display: grid;
   width: 216px;
@@ -1345,6 +1369,8 @@ html.legacy .qr-item:focus { outline: 2px solid #c7f657; outline-offset: 4px; bo
   .download-popup-eyebrow { margin-bottom: 5px; font-size: 9px; }
   .download-popup-title { font-size: 20px; font-size: clamp(20px, 4.4vh, 26px); }
   .download-popup-track { margin: 4px 0 10px; font-size: 11px; font-size: clamp(11px, 2.2vh, 13px); }
+  .download-popup-meta { margin: 4px 0 10px; }
+  .download-popup-share { width: 26px; height: 26px; }
   .download-popup-qr-frame { width: 34vh; height: 34vh; max-width: 200px; max-height: 200px; margin-bottom: 10px; }
   .download-popup-qr { width: 30vh; max-width: 176px; }
   .qr-popup { max-width: 380px; }

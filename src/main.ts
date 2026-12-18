@@ -159,6 +159,7 @@ const UI_ICONS = {
   install: '<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M12 7v7m-3-3 3 3 3-3"/><path d="M10 17h4"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   leaf: '<path d="M5 19c0-8.3 5.7-14 14-14 0 8.3-5.7 14-14 14z"/><path d="M5 19c3.3-4.7 7.3-8 11-9"/>',
+  share: '<path d="M12 15V4m-4 4 4-4 4 4"/><path d="M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/>',
   gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M5 12v8a1 1 0 0 0 1 1h4v-9M15 12v9h4a1 1 0 0 0 1-1v-8M12 8v13"/><path d="M12 8C12 5.5 10.5 4 9 4a2 2 0 0 0 0 4M12 8c0-2.5 1.5-4 3-4a2 2 0 0 1 0 4"/>',
 } as const;
 
@@ -921,6 +922,7 @@ function renderGallery(tracks: Track[]) {
     title: 'Открыть на телефоне',
     subtitle: SITE_URL.replace(/^https?:\/\//, '').replace(/\/$/, ''),
     url: SITE_URL,
+    share: true,
     hint: 'Наведите камеру телефона — сайт откроется в браузере',
   }));
   attachQrTrigger('android-qr', () => {
@@ -2562,6 +2564,8 @@ type QrPopupOptions = {
   download?: boolean;
   /** Подпись, которую надо обновить, когда подгрузится версия релиза. */
   liveSubtitle?: () => string;
+  /** Значок «Поделиться» рядом с адресом сайта. */
+  share?: boolean;
 };
 
 /** Телефон, с которого открыт сайт: у iPhone и у Android свои шаги установки. */
@@ -2902,6 +2906,41 @@ function attachQrTrigger(id: string, onActivate: () => void) {
   attachActivation(item, onActivate);
 }
 
+/** Копирует текст в буфер обмена без navigator.clipboard (старые WebView). */
+function copyPlainText(text: string): boolean {
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
+  document.body.appendChild(area);
+  area.select();
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch { /* буфер недоступен */ }
+  area.remove();
+  return copied;
+}
+
+/**
+ * Делится ссылкой: системное окно «Поделиться», если оно есть,
+ * иначе копирует адрес в буфер обмена.
+ */
+async function shareSiteLink(url: string, button: HTMLButtonElement) {
+  const title = button.getAttribute('title') ?? 'Поделиться';
+  try {
+    if (typeof navigator.share === 'function') {
+      await navigator.share({ url, title: document.title });
+      return;
+    }
+    const copied = navigator.clipboard?.writeText
+      ? await navigator.clipboard.writeText(url).then(() => true, () => false)
+      : copyPlainText(url);
+    button.setAttribute('title', copied ? 'Ссылка скопирована' : 'Не удалось поделиться');
+    window.setTimeout(() => button.setAttribute('title', title), 2000);
+  } catch {
+    button.setAttribute('title', title);
+  }
+}
+
 /** Попап с крупным QR-кодом: каркас тот же, что у окна скачивания трека. */
 function openQrPopup(options: QrPopupOptions) {
   closeActiveDownloadPopup?.();
@@ -2917,7 +2956,10 @@ function openQrPopup(options: QrPopupOptions) {
       </button>
       <span class="download-popup-eyebrow">${escapeHtml(options.eyebrow)}</span>
       <h2 id="download-popup-title" class="download-popup-title">${escapeHtml(options.title)}</h2>
-      <p class="download-popup-track">${escapeHtml(options.subtitle)}</p>
+      <div class="download-popup-meta">
+        <p class="download-popup-track">${escapeHtml(options.subtitle)}</p>
+        ${options.share ? `<button id="download-popup-share" class="download-popup-share" type="button" aria-label="Поделиться адресом сайта" title="Поделиться">${uiIcon('share')}</button>` : ''}
+      </div>
       <div class="download-popup-qr-frame qr-popup-frame">
         <canvas id="qr-popup-canvas" width="360" height="360" class="download-popup-qr qr-popup-canvas" role="img" aria-label="QR-код: ${escapeHtml(options.subtitle)}"></canvas>
       </div>
@@ -2948,7 +2990,12 @@ function openQrPopup(options: QrPopupOptions) {
 
   const closeButton = document.getElementById('download-popup-close') as HTMLButtonElement;
   const downloadButton = document.getElementById('download-popup-btn') as HTMLButtonElement | null;
-  const focusable = downloadButton ? [closeButton, downloadButton] : [closeButton];
+  const shareButton = document.getElementById('download-popup-share') as HTMLButtonElement | null;
+  const focusable = [
+    closeButton,
+    ...(shareButton ? [shareButton] : []),
+    ...(downloadButton ? [downloadButton] : []),
+  ];
   const onEsc = (event: KeyboardEvent) => {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -2976,6 +3023,7 @@ function openQrPopup(options: QrPopupOptions) {
   closeActiveDownloadPopup = closePopup;
 
   closeButton.addEventListener('click', closePopup);
+  shareButton?.addEventListener('click', () => { void shareSiteLink(options.url, shareButton); });
   downloadButton?.addEventListener('click', () => {
     window.location.href = options.url;
     closePopup();

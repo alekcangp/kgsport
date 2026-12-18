@@ -30,9 +30,9 @@ type KgsMouseBridge = {
 };
 
 type KgsMouseTapWindow = Window & {
-  KgsMouseTap?: (viewX: number, viewY: number) => string;
-  KgsMousePress?: (viewX: number, viewY: number) => string;
-  KgsMouseEnd?: (viewX: number, viewY: number) => string;
+  KgsMouseTap?: (viewX: number, viewY: number, button?: number) => string;
+  KgsMousePress?: (viewX: number, viewY: number, button?: number) => string;
+  KgsMouseEnd?: (viewX: number, viewY: number, button?: number) => string;
 };
 
 const PRESS_TYPES = ['pointerdown', 'mousedown', 'touchstart'];
@@ -107,6 +107,7 @@ export function installTvMouseDiagnostics(): void {
   let lastPressAt = 0;
   let lastPressX = 0;
   let lastPressY = 0;
+  let lastPressButton = 0;
 
   const formatAge = (ms: number) => {
     if (!Number.isFinite(ms) || ms < 0) return '—';
@@ -183,85 +184,113 @@ export function installTvMouseDiagnostics(): void {
     };
   };
 
-  /** Страница уже получила нажатие в этой точке сама. */
-  const pagePressedAt = (x: number, y: number): boolean =>
+  /** Страница уже получила нажатие этой кнопкой в этой точке сама. */
+  const pagePressedAt = (x: number, y: number, button: number): boolean =>
+    lastPressButton === button &&
     Date.now() - lastPressAt <= PRESS_MATCH_MS &&
     Math.abs(x - lastPressX) <= PRESS_MATCH_PX &&
     Math.abs(y - lastPressY) <= PRESS_MATCH_PX;
 
+  /** Кнопка мыши в терминах DOM: 0 — левая, 1 — средняя, 2 — правая. */
+  const normalizeButton = (value: number | undefined): number => {
+    const button = Number(value);
+    if (!Number.isFinite(button)) return 0;
+    return button === 1 || button === 2 ? Math.trunc(button) : 0;
+  };
+
+  /** Маска нажатых кнопок в терминах DOM: левая 1, правая 2, средняя 4. */
+  const buttonsMask = (button: number): number => (button === 2 ? 2 : button === 1 ? 4 : 1);
+
+  const hitTest = (x: number, y: number): Element | null => {
+    if (typeof document.elementFromPoint !== 'function') return null;
+    return document.elementFromPoint(x, y);
+  };
+
+  const eventInit = (x: number, y: number, button: number, buttons: number) => ({
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    view: window,
+    clientX: x,
+    clientY: y,
+    screenX: x,
+    screenY: y,
+    button,
+    buttons,
+  });
+
+  /** mousedown/mouseup/click — для кнопок, карты и ссылок. */
   const sendMouse = (
     type: 'mousedown' | 'mouseup' | 'click',
     x: number,
     y: number,
-    buttons: number,
+    button: number,
   ): Element | null => {
-    if (typeof document.elementFromPoint !== 'function') return null;
-    const target = document.elementFromPoint(x, y);
+    const target = hitTest(x, y);
     if (!target) return null;
-    const init: MouseEventInit = {
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-      view: window,
-      clientX: x,
-      clientY: y,
-      screenX: x,
-      screenY: y,
-      button: 0,
-      buttons,
-    };
-    target.dispatchEvent(new MouseEvent(type, init));
+    const buttons = type === 'mousedown' ? buttonsMask(button) : 0;
+    target.dispatchEvent(new MouseEvent(type, eventInit(x, y, button, buttons)));
     return target;
+  };
+
+  /** pointerdown/pointerup — график высот слушает только pointer-события. */
+  const sendPointer = (
+    type: 'pointerdown' | 'pointerup',
+    x: number,
+    y: number,
+    button: number,
+  ) => {
+    const target = hitTest(x, y);
+    if (!target) return;
+    const buttons = type === 'pointerdown' ? buttonsMask(button) : 0;
+    target.dispatchEvent(new PointerEvent(type, {
+      ...eventInit(x, y, button, buttons),
+      pointerId: 1,
+      pointerType: 'mouse',
+      isPrimary: true,
+    }));
   };
 
   /** Отложенное нажатие: карте оно нужно, чтобы начать перетаскивание. */
   let pendingPressTimer: number | null = null;
   let pendingPressX = 0;
   let pendingPressY = 0;
+  let pendingPressButton = 0;
 
   /**
    * Клик из нативного слоя: нативный слой знает реальную точку нажатия.
    * Возвращает короткий статус для отладки.
    */
-  const tapAt = (rawX: number, rawY: number): string => {
+  const tapAt = (rawX: number, rawY: number, rawButton?: number): string => {
     const point = toPagePoint(rawX, rawY);
     if (!point) return 'bad';
+    const button = normalizeButton(rawButton);
     const cx = point.x;
     const cy = point.y;
     if (pendingPressTimer !== null) {
       window.clearTimeout(pendingPressTimer);
       pendingPressTimer = null;
-      sendMouse('mousedown', cx, cy, 1);
+      sendPointer('pointerdown', cx, cy, button);
+      sendMouse('mousedown', cx, cy, button);
     }
-    // Страница уже получила нажатие в этой точке — клик не дублируем.
-    if (pagePressedAt(cx, cy)) {
+    // Страница уже получила нажатие этой кнопкой в этой точке — не дублируем.
+    if (pagePressedAt(cx, cy, button)) {
       lastTap = `свой ${Math.round(cx)},${Math.round(cy)}`;
       scheduleRefresh();
       return 'own';
     }
-    if (typeof document.elementFromPoint !== 'function') return 'no hit test';
-    const target = document.elementFromPoint(cx, cy);
-    if (!target) {
+    if (!hitTest(cx, cy)) {
       lastTap = `пусто ${Math.round(cx)},${Math.round(cy)}`;
       scheduleRefresh();
       return 'empty';
     }
-    const init: MouseEventInit = {
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-      view: window,
-      clientX: cx,
-      clientY: cy,
-      screenX: cx,
-      screenY: cy,
-      button: 0,
-      buttons: 0,
-    };
-    target.dispatchEvent(new MouseEvent('mouseup', init));
-    target.dispatchEvent(new MouseEvent('click', init));
+    sendPointer('pointerup', cx, cy, button);
+    const target = sendMouse('mouseup', cx, cy, button);
+    // Клик — только от левой кнопки.
+    if (button === 0) sendMouse('click', cx, cy, button);
     syntheticTaps += 1;
-    lastTap = `синт ${Math.round(cx)},${Math.round(cy)} -> ${describeEl(target)}`;
+    const suffix = button === 0 ? '' : ` кн.${button}`;
+    lastTap = `синт ${Math.round(cx)},${Math.round(cy)}${suffix} -> ${describeEl(target)}`;
     scheduleRefresh();
     return 'click';
   };
@@ -271,10 +300,11 @@ export function installTvMouseDiagnostics(): void {
    * нажатие сама, через 80 мс отправляем mousedown в точку под курсором:
    * так карта начинает перетаскивание.
    */
-  const pressAt = (rawX: number, rawY: number): string => {
+  const pressAt = (rawX: number, rawY: number, rawButton?: number): string => {
     const point = toPagePoint(rawX, rawY);
     if (!point) return 'bad';
-    if (pagePressedAt(point.x, point.y)) {
+    const button = normalizeButton(rawButton);
+    if (pagePressedAt(point.x, point.y, button)) {
       lastTap = `свой ${Math.round(point.x)},${Math.round(point.y)}`;
       scheduleRefresh();
       return 'own';
@@ -282,10 +312,12 @@ export function installTvMouseDiagnostics(): void {
     if (pendingPressTimer !== null) window.clearTimeout(pendingPressTimer);
     pendingPressX = point.x;
     pendingPressY = point.y;
+    pendingPressButton = button;
     pendingPressTimer = window.setTimeout(() => {
       pendingPressTimer = null;
-      if (pagePressedAt(pendingPressX, pendingPressY)) return;
-      const target = sendMouse('mousedown', pendingPressX, pendingPressY, 1);
+      if (pagePressedAt(pendingPressX, pendingPressY, pendingPressButton)) return;
+      sendPointer('pointerdown', pendingPressX, pendingPressY, pendingPressButton);
+      const target = sendMouse('mousedown', pendingPressX, pendingPressY, pendingPressButton);
       if (!target) return;
       lastTap = `нажатие ${Math.round(pendingPressX)},${Math.round(pendingPressY)} -> ${describeEl(target)}`;
       scheduleRefresh();
@@ -296,16 +328,19 @@ export function installTvMouseDiagnostics(): void {
   };
 
   /** Отпускание мыши после перетаскивания: без клика. */
-  const endAt = (rawX: number, rawY: number): string => {
+  const endAt = (rawX: number, rawY: number, rawButton?: number): string => {
     const point = toPagePoint(rawX, rawY);
     if (!point) return 'bad';
+    const button = normalizeButton(rawButton);
     if (pendingPressTimer !== null) {
       window.clearTimeout(pendingPressTimer);
       pendingPressTimer = null;
-      sendMouse('mousedown', point.x, point.y, 1);
+      sendPointer('pointerdown', point.x, point.y, button);
+      sendMouse('mousedown', point.x, point.y, button);
     }
-    if (pagePressedAt(point.x, point.y)) return 'own';
-    const target = sendMouse('mouseup', point.x, point.y, 0);
+    if (pagePressedAt(point.x, point.y, button)) return 'own';
+    sendPointer('pointerup', point.x, point.y, button);
+    const target = sendMouse('mouseup', point.x, point.y, button);
     if (!target) return 'empty';
     lastTap = `конец ${Math.round(point.x)},${Math.round(point.y)}`;
     scheduleRefresh();
@@ -333,6 +368,7 @@ export function installTvMouseDiagnostics(): void {
         lastPressAt = Date.now();
         lastPressX = x;
         lastPressY = y;
+        lastPressButton = normalizeButton((event as MouseEvent).button);
         // Страница сама получила нажатие в этой точке — синтетическое не нужно.
         if (
           pendingPressTimer !== null &&
