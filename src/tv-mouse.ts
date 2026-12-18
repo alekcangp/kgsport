@@ -172,11 +172,73 @@ export function installTvMouseCoordinateFix(): void {
     return new MouseEvent(event.type, init);
   };
 
-  const handleEvent = (event: Event) => {
-    if (syntheticEvents.has(event) || !isMouseEvent(event)) return;
+  // Временная диагностика на ТВ: показывает, какие события и координаты
+  // реально приходят из WebView. Убрать после проверки на устройстве.
+  const debugEl = document.createElement('div');
+  debugEl.id = 'tv-mouse-debug';
+  debugEl.style.cssText =
+    'position:fixed;left:4px;top:4px;z-index:2147483647;pointer-events:none;' +
+    'background:rgba(0,0,0,.78);color:#fff;font:11px/1.25 monospace;' +
+    'padding:4px 6px;border-radius:4px;white-space:pre;max-width:92vw;';
+  const mountDebug = () => {
+    if (document.body && !debugEl.isConnected) document.body.appendChild(debugEl);
+  };
+  mountDebug();
+  if (!debugEl.isConnected) document.addEventListener('DOMContentLoaded', mountDebug, { once: true });
 
-    const rawX = nativeClientX.call(event);
-    const rawY = nativeClientY.call(event);
+  const describeEl = (el: EventTarget | null) => {
+    if (!(el instanceof Element)) return String(el);
+    const id = el.id ? `#${el.id}` : '';
+    const cls = typeof el.className === 'string' && el.className.trim()
+      ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.')
+      : '';
+    return el.tagName.toLowerCase() + id + cls;
+  };
+
+  let lastDebug = 'нет событий';
+  let lastRight = 'нет событий в правой половине';
+  let maxRawX = 0;
+  let maxRawY = 0;
+  let mouseCount = 0;
+
+  const refreshDebug = () => {
+    const { width, height } = viewportSize();
+    const sw = typeof screen !== 'undefined' ? screen.width : 0;
+    const sh = typeof screen !== 'undefined' ? screen.height : 0;
+    debugEl.textContent = [
+      `viewport ${width}x${height} dpr ${window.devicePixelRatio} screen ${sw}x${sh}`,
+      `enabled ${enabled} scale ${scale}`,
+      `events ${mouseCount} maxRaw ${Math.round(maxRawX)}x${Math.round(maxRawY)}`,
+      `last: ${lastDebug}`,
+      `right: ${lastRight}`,
+    ].join('\n');
+  };
+  refreshDebug();
+
+  const handleEvent = (event: Event) => {
+    if (syntheticEvents.has(event)) return;
+    const probe = event as MouseEvent;
+    if (typeof probe.clientX !== 'number' || typeof probe.clientY !== 'number') return;
+
+    const rawX = nativeClientX.call(probe);
+    const rawY = nativeClientY.call(probe);
+    const { width, height } = viewportSize();
+    if (probe.isTrusted) {
+      mouseCount += 1;
+      maxRawX = Math.max(maxRawX, rawX);
+      maxRawY = Math.max(maxRawY, rawY);
+      lastDebug = `${event.type} raw ${Math.round(rawX)},${Math.round(rawY)} target ${describeEl(event.target)}`;
+      if (rawX >= width - 0.5 || rawY >= height - 0.5) {
+        const fixed = resolveTarget(rawX, rawY);
+        lastRight = `${event.type} raw ${Math.round(rawX)},${Math.round(rawY)} -> ${
+          fixed ? `${Math.round(fixed.x)},${Math.round(fixed.y)} target ${describeEl(fixed.target)}` : 'нет цели'
+        }`;
+      }
+      refreshDebug();
+    }
+
+    if (!isMouseEvent(event)) return;
+
     if (!enabled) {
       enableIfNeeded(rawX, rawY);
       if (!enabled) return;
