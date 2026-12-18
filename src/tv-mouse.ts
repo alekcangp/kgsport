@@ -23,6 +23,16 @@
 
 type CoordinateGetter = (this: MouseEvent) => number;
 
+/** Мост нативной оболочки APK (kgapk): перехват мыши на стороне Android. */
+type KgsMouseBridge = {
+  getLastRawX(): number;
+  getLastRawY(): number;
+  getViewWidth(): number;
+  getViewHeight(): number;
+  enableFix(scale: number): void;
+  isFixEnabled(): boolean;
+};
+
 const HANDLED_TYPES = [
   'pointerdown',
   'pointermove',
@@ -39,7 +49,20 @@ export function installTvMouseCoordinateFix(): void {
 
   let enabled = false;
   let scale = 1;
+  let nativeFixActive = false;
   const syntheticEvents = new WeakSet<Event>();
+  const nativeBridgeCandidate = (window as Window & { KgsMouse?: Partial<KgsMouseBridge> }).KgsMouse;
+  const nativeBridge: KgsMouseBridge | null =
+    nativeBridgeCandidate &&
+    typeof nativeBridgeCandidate.getLastRawX === 'function' &&
+    typeof nativeBridgeCandidate.getViewWidth === 'function' &&
+    typeof nativeBridgeCandidate.enableFix === 'function' &&
+    typeof nativeBridgeCandidate.isFixEnabled === 'function'
+      ? (nativeBridgeCandidate as KgsMouseBridge)
+      : null;
+  if (nativeBridge) {
+    try { nativeFixActive = !!nativeBridge.isFixEnabled(); } catch { nativeFixActive = false; }
+  }
 
   const findGetter = (prop: 'clientX' | 'clientY'): CoordinateGetter | undefined => {
     let proto: object | null = MouseEvent.prototype;
@@ -65,7 +88,7 @@ export function installTvMouseCoordinateFix(): void {
       enumerable: descriptor?.enumerable ?? true,
       get(this: MouseEvent) {
         const value = nativeClientX.call(this);
-        if (!enabled || syntheticEvents.has(this) || !this.isTrusted) return value;
+        if (!enabled || nativeFixActive || syntheticEvents.has(this) || !this.isTrusted) return value;
         return value / scale;
       },
     });
@@ -75,7 +98,7 @@ export function installTvMouseCoordinateFix(): void {
       enumerable: descriptorY?.enumerable ?? true,
       get(this: MouseEvent) {
         const value = nativeClientY.call(this);
-        if (!enabled || syntheticEvents.has(this) || !this.isTrusted) return value;
+        if (!enabled || nativeFixActive || syntheticEvents.has(this) || !this.isTrusted) return value;
         return value / scale;
       },
     });
@@ -174,6 +197,30 @@ export function installTvMouseCoordinateFix(): void {
 
   // Временная диагностика на ТВ: показывает, какие события и координаты
   // реально приходят из WebView. Убрать после проверки на устройстве.
+  /**
+   * Определяет баг координат по нативному перехвату: если JS-координата
+   * совпадает с физическим пикселем MotionEvent, хотя геометрия WebView
+   * требует деления на масштаб, просим нативный слой делить координаты сам.
+   */
+  const detectNativeFix = (jsX: number): boolean => {
+    if (!nativeBridge || nativeFixActive) return false;
+    try {
+      const rawNativeX = Number(nativeBridge.getLastRawX());
+      const viewWidth = Number(nativeBridge.getViewWidth());
+      const innerWidth = Math.max(1, window.innerWidth || 0);
+      if (!Number.isFinite(rawNativeX) || !(viewWidth > 0) || rawNativeX < 20) return false;
+      const geometryScale = viewWidth / innerWidth;
+      if (!(geometryScale > 1.01)) return false;
+      // На корректном WebView JS-координата примерно в geometryScale раз
+      // меньше физической, а на сломанном — совпадает с ней.
+      if (Math.abs(jsX - rawNativeX) > 2) return false;
+      nativeBridge.enableFix(geometryScale);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const debugEl = document.createElement('div');
   debugEl.id = 'tv-mouse-debug';
   debugEl.style.cssText =
@@ -205,9 +252,15 @@ export function installTvMouseCoordinateFix(): void {
     const { width, height } = viewportSize();
     const sw = typeof screen !== 'undefined' ? screen.width : 0;
     const sh = typeof screen !== 'undefined' ? screen.height : 0;
+    let nativeDebug = 'no bridge';
+    if (nativeBridge) {
+      try {
+        nativeDebug = `${nativeFixActive ? 'fix on' : 'present'} view ${Math.round(nativeBridge.getViewWidth())}x${Math.round(nativeBridge.getViewHeight())}`;
+      } catch { nativeDebug = 'bridge error'; }
+    }
     debugEl.textContent = [
       `viewport ${width}x${height} dpr ${window.devicePixelRatio} screen ${sw}x${sh}`,
-      `enabled ${enabled} scale ${scale}`,
+      `enabled ${enabled} scale ${scale} native ${nativeDebug}`,
       `events ${mouseCount} maxRaw ${Math.round(maxRawX)}x${Math.round(maxRawY)}`,
       `last: ${lastDebug}`,
       `right: ${lastRight}`,
@@ -217,12 +270,37 @@ export function installTvMouseCoordinateFix(): void {
 
   const handleEvent = (event: Event) => {
     if (syntheticEvents.has(event)) return;
+    // Нативный слой уже масштабирует события: собственный фикс выключаем.
+    if (nativeBridge && !nativeFixActive) {
+      try {
+        if (nativeBridge.isFixEnabled()) {
+          nativeFixActive = true;
+          enabled = false;
+          scale = 1;
+        }
+      } catch { /* мост недоступен */ }
+    }
     const probe = event as MouseEvent;
     if (typeof probe.clientX !== 'number' || typeof probe.clientY !== 'number') return;
 
     const rawX = nativeClientX.call(probe);
     const rawY = nativeClientY.call(probe);
     const { width, height } = viewportSize();
+    if (
+      probe.isTrusted &&
+      !nativeFixActive &&
+      (event.type === 'pointerdown' || event.type === 'mousedown') &&
+      detectNativeFix(rawX)
+    ) {
+      // Нативный слой начнёт делить координаты со следующего события, а это
+      // чиним своим фиксом целиком (пересчёт координат + пересылка цели).
+      let viewWidth: number;
+      try { viewWidth = Number(nativeBridge?.getViewWidth() ?? 0); } catch { viewWidth = 0; }
+      const nextScale = viewWidth > 0 ? viewWidth / Math.max(1, window.innerWidth || 0) : 1;
+      nativeFixActive = true;
+      scale = nextScale;
+      enabled = nextScale > 1.01;
+    }
     if (probe.isTrusted) {
       mouseCount += 1;
       maxRawX = Math.max(maxRawX, rawX);
@@ -238,6 +316,7 @@ export function installTvMouseCoordinateFix(): void {
     }
 
     if (!isMouseEvent(event)) return;
+    if (nativeFixActive && !enabled) return;
 
     if (!enabled) {
       enableIfNeeded(rawX, rawY);
