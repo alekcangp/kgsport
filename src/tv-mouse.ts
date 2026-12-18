@@ -31,6 +31,8 @@ type KgsMouseBridge = {
 
 type KgsMouseTapWindow = Window & {
   KgsMouseTap?: (viewX: number, viewY: number) => string;
+  KgsMousePress?: (viewX: number, viewY: number) => string;
+  KgsMouseEnd?: (viewX: number, viewY: number) => string;
 };
 
 const PRESS_TYPES = ['pointerdown', 'mousedown', 'touchstart'];
@@ -155,18 +157,13 @@ export function installTvMouseDiagnostics(): void {
   };
   refreshDebug();
 
-  /**
-   * Клик из нативного слоя: нативный слой знает реальную точку нажатия.
-   * Возвращает короткий статус для отладки.
-   */
-  const tapAt = (rawX: number, rawY: number): string => {
+  /** Пиксели WebView -> CSS-пиксели страницы. */
+  const toPagePoint = (rawX: number, rawY: number): { x: number; y: number } | null => {
     const rawViewX = Number(rawX);
     const rawViewY = Number(rawY);
-    if (!Number.isFinite(rawViewX) || !Number.isFinite(rawViewY)) return 'bad';
+    if (!Number.isFinite(rawViewX) || !Number.isFinite(rawViewY)) return null;
     const { width, height } = viewportSize();
-    if (!(width > 0) || !(height > 0)) return 'no viewport';
-    // Пиксели WebView -> CSS-пиксели страницы. Ширину WebView берём из моста:
-    // она всегда совпадает с физическим размером окна.
+    if (!(width > 0) || !(height > 0)) return null;
     let nativeWidth = 0;
     let nativeHeight = 0;
     if (bridge) {
@@ -180,17 +177,64 @@ export function installTvMouseDiagnostics(): void {
     }
     const ratioX = nativeWidth > 0 ? width / nativeWidth : 1 / (window.devicePixelRatio || 1);
     const ratioY = nativeHeight > 0 ? height / nativeHeight : 1 / (window.devicePixelRatio || 1);
-    const x = rawViewX * ratioX;
-    const y = rawViewY * ratioY;
-    const cx = Math.min(width - 1, Math.max(0, x));
-    const cy = Math.min(height - 1, Math.max(0, y));
-    const now = Date.now();
-    const pressMatches =
-      now - lastPressAt <= PRESS_MATCH_MS &&
-      Math.abs(cx - lastPressX) <= PRESS_MATCH_PX &&
-      Math.abs(cy - lastPressY) <= PRESS_MATCH_PX;
+    return {
+      x: Math.min(width - 1, Math.max(0, rawViewX * ratioX)),
+      y: Math.min(height - 1, Math.max(0, rawViewY * ratioY)),
+    };
+  };
+
+  /** Страница уже получила нажатие в этой точке сама. */
+  const pagePressedAt = (x: number, y: number): boolean =>
+    Date.now() - lastPressAt <= PRESS_MATCH_MS &&
+    Math.abs(x - lastPressX) <= PRESS_MATCH_PX &&
+    Math.abs(y - lastPressY) <= PRESS_MATCH_PX;
+
+  const sendMouse = (
+    type: 'mousedown' | 'mouseup' | 'click',
+    x: number,
+    y: number,
+    buttons: number,
+  ): Element | null => {
+    if (typeof document.elementFromPoint !== 'function') return null;
+    const target = document.elementFromPoint(x, y);
+    if (!target) return null;
+    const init: MouseEventInit = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      clientX: x,
+      clientY: y,
+      screenX: x,
+      screenY: y,
+      button: 0,
+      buttons,
+    };
+    target.dispatchEvent(new MouseEvent(type, init));
+    return target;
+  };
+
+  /** Отложенное нажатие: карте оно нужно, чтобы начать перетаскивание. */
+  let pendingPressTimer: number | null = null;
+  let pendingPressX = 0;
+  let pendingPressY = 0;
+
+  /**
+   * Клик из нативного слоя: нативный слой знает реальную точку нажатия.
+   * Возвращает короткий статус для отладки.
+   */
+  const tapAt = (rawX: number, rawY: number): string => {
+    const point = toPagePoint(rawX, rawY);
+    if (!point) return 'bad';
+    const cx = point.x;
+    const cy = point.y;
+    if (pendingPressTimer !== null) {
+      window.clearTimeout(pendingPressTimer);
+      pendingPressTimer = null;
+      sendMouse('mousedown', cx, cy, 1);
+    }
     // Страница уже получила нажатие в этой точке — клик не дублируем.
-    if (pressMatches) {
+    if (pagePressedAt(cx, cy)) {
       lastTap = `свой ${Math.round(cx)},${Math.round(cy)}`;
       scheduleRefresh();
       return 'own';
@@ -212,14 +256,65 @@ export function installTvMouseDiagnostics(): void {
       screenX: cx,
       screenY: cy,
       button: 0,
+      buttons: 0,
     };
+    target.dispatchEvent(new MouseEvent('mouseup', init));
     target.dispatchEvent(new MouseEvent('click', init));
     syntheticTaps += 1;
     lastTap = `синт ${Math.round(cx)},${Math.round(cy)} -> ${describeEl(target)}`;
     scheduleRefresh();
     return 'click';
   };
+
+  /**
+   * Нажатие кнопки мыши из нативного слоя. Если страница не получила
+   * нажатие сама, через 80 мс отправляем mousedown в точку под курсором:
+   * так карта начинает перетаскивание.
+   */
+  const pressAt = (rawX: number, rawY: number): string => {
+    const point = toPagePoint(rawX, rawY);
+    if (!point) return 'bad';
+    if (pagePressedAt(point.x, point.y)) {
+      lastTap = `свой ${Math.round(point.x)},${Math.round(point.y)}`;
+      scheduleRefresh();
+      return 'own';
+    }
+    if (pendingPressTimer !== null) window.clearTimeout(pendingPressTimer);
+    pendingPressX = point.x;
+    pendingPressY = point.y;
+    pendingPressTimer = window.setTimeout(() => {
+      pendingPressTimer = null;
+      if (pagePressedAt(pendingPressX, pendingPressY)) return;
+      const target = sendMouse('mousedown', pendingPressX, pendingPressY, 1);
+      if (!target) return;
+      lastTap = `нажатие ${Math.round(pendingPressX)},${Math.round(pendingPressY)} -> ${describeEl(target)}`;
+      scheduleRefresh();
+    }, 80);
+    lastTap = `нажатие ждёт ${Math.round(point.x)},${Math.round(point.y)}`;
+    scheduleRefresh();
+    return 'wait';
+  };
+
+  /** Отпускание мыши после перетаскивания: без клика. */
+  const endAt = (rawX: number, rawY: number): string => {
+    const point = toPagePoint(rawX, rawY);
+    if (!point) return 'bad';
+    if (pendingPressTimer !== null) {
+      window.clearTimeout(pendingPressTimer);
+      pendingPressTimer = null;
+      sendMouse('mousedown', point.x, point.y, 1);
+    }
+    if (pagePressedAt(point.x, point.y)) return 'own';
+    const target = sendMouse('mouseup', point.x, point.y, 0);
+    if (!target) return 'empty';
+    lastTap = `конец ${Math.round(point.x)},${Math.round(point.y)}`;
+    scheduleRefresh();
+    return 'up';
+  };
+
   (window as KgsMouseTapWindow).KgsMouseTap = tapAt;
+  (window as KgsMouseTapWindow).KgsMousePress = pressAt;
+  (window as KgsMouseTapWindow).KgsMouseEnd = endAt;
 
   const onEvent = (event: Event) => {
     const type = event.type;
@@ -238,6 +333,15 @@ export function installTvMouseDiagnostics(): void {
         lastPressAt = Date.now();
         lastPressX = x;
         lastPressY = y;
+        // Страница сама получила нажатие в этой точке — синтетическое не нужно.
+        if (
+          pendingPressTimer !== null &&
+          Math.abs(x - pendingPressX) <= PRESS_MATCH_PX &&
+          Math.abs(y - pendingPressY) <= PRESS_MATCH_PX
+        ) {
+          window.clearTimeout(pendingPressTimer);
+          pendingPressTimer = null;
+        }
         if (rightHalf) rightDown += 1;
       }
     } else if (RELEASE_TYPES.indexOf(type) >= 0) {
