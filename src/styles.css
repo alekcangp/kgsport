@@ -495,7 +495,7 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
 .art-orbit { position: absolute; z-index: -1; left: 50%; top: 50%; border: 1px solid rgba(205, 232, 246, .15); border-radius: 50%; transform: translate(-50%, -50%) rotate(var(--orbit-start, 47deg)); }
 .art-orbit-one   { width: 112%; height: 52%; --orbit-start: 47deg;  animation: orbit-spin        60s linear infinite; }
 .art-orbit-two   { width: 102%; height: 44%; --orbit-start: 140deg; animation: orbit-spin-reverse 80s linear infinite; }
-.hero-logo-frame { position: relative; z-index: 1; display: block; width: 100%; max-width: 100%; margin: 0; min-height: 0; aspect-ratio: 1; overflow: hidden; border: 2px solid rgba(243, 241, 232, .96); border-radius: 50%; background: #152e42; box-shadow: 0 0 0 5px rgba(243, 248, 250, .92), 0 22px 58px rgba(0, 0, 0, .42); cursor: pointer; }
+.hero-logo-frame { position: relative; z-index: 1; display: block; width: 100%; max-width: 100%; margin: 0; min-height: 0; padding: 0; -webkit-appearance: none; appearance: none; font: inherit; color: inherit; aspect-ratio: 1; overflow: hidden; border: 2px solid rgba(243, 241, 232, .96); border-radius: 50%; background: #152e42; box-shadow: 0 0 0 5px rgba(243, 248, 250, .92), 0 22px 58px rgba(0, 0, 0, .42); cursor: pointer; }
 .hero-logo-video, .hero-logo-fallback { position: absolute; top: 0; right: 0; bottom: 0; left: 0; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
 .hero-logo-fallback { display: none; }
 .art-label, .art-coordinate { position: relative; z-index: 3; margin: 0; color: rgba(255, 255, 255, .8); font-size: 10.5px; font-weight: 800; letter-spacing: .14em; }
@@ -503,7 +503,7 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
 .art-label-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--lime); box-shadow: 0 0 10px rgba(199, 246, 87, .6); }
 .art-coordinate { justify-self: center; font-variant-numeric: tabular-nums; letter-spacing: .16em; white-space: nowrap; }
 .hero-qr-row { position: relative; z-index: 2; display: flex; justify-content: flex-end; gap: clamp(18px, 2.4vw, 28px); margin: 0 0 0 auto; }
-.qr-item { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; }
+.qr-item { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: center; -webkit-appearance: none; appearance: none; cursor: pointer; }
 .qr-item canvas { display: block; width: 84px !important; height: 84px !important; border-radius: 10px; box-shadow: 0 8px 22px rgba(0, 0, 0, .25); }
 .qr-caption { color: rgba(241, 245, 235, .68); font-size: 8.5px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; max-width: 84px; }
 .routes-screen { position: relative; isolation: isolate; min-height: 100vh; min-height: 100dvh; color: #e2e8f0; background: radial-gradient(ellipse at 78% 34%, rgba(89, 133, 79, .2), transparent 42%), linear-gradient(180deg, #10251f 0%, #142922 52%, #1b3328 100%); }
@@ -523,7 +523,7 @@ body.map-open { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0;
 .section-heading h2 { margin: 14px 0 0; font-size: 4vw; font-size: clamp(31px, 4vw, 51px); font-weight: 900; letter-spacing: -.065em; line-height: 1; }
 .section-heading h2 span { color: #c7f657; }
 .track-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 17px; margin: 0; }
-.track-card { min-width: 0; overflow: hidden; border: 1px solid rgba(255, 255, 255, .14); background: #1a2e38; cursor: pointer; transition: box-shadow .24s ease, border-color .24s ease; }
+.track-card { display: flex; flex-direction: column; width: 100%; min-width: 0; padding: 0; overflow: hidden; border: 1px solid rgba(255, 255, 255, .14); background: #1a2e38; color: inherit; font: inherit; text-align: left; -webkit-appearance: none; appearance: none; cursor: pointer; transition: box-shadow .24s ease, border-color .24s ease; }
 .track-card:hover, .track-card:focus-visible { border-color: #c7d8a6; outline: none; box-shadow: 0 -4px 12px rgba(199, 216, 166, .35), 0 16px 38px rgba(0, 0, 0, .3); }
 .track-art { position: relative; height: auto; min-height: 150px; overflow: hidden; background: #13252e; aspect-ratio: 16 / 9; }
 @supports not (aspect-ratio: 16 / 9) { .track-art { height: 175px; } }
@@ -1252,7 +1252,10 @@ html.legacy .routes-header { position: static; }
     flex-direction: column;
     overflow: hidden;
   }
-  .routes-header { position: static; height: 7.2vh; flex: 0 0 7.2vh; padding: 0 max(var(--page-gutter), env(safe-area-inset-right, 0px)) 0 max(var(--page-gutter), env(safe-area-inset-left, 0px)); }
+  /* Небольшой отступ сверху и снизу: на ТВ кнопка «На главную» не должна
+     касаться верхнего края экрана (overscan). Первое значение padding —
+     фолбэк для Chromium 66, где нет max()/env(). */
+  .routes-header { position: static; height: auto; flex: 0 0 auto; padding: 1.8vh 5vw; padding: 1.8vh max(var(--page-gutter), env(safe-area-inset-right, 0px)) 1.8vh max(var(--page-gutter), env(safe-area-inset-left, 0px)); }
   .routes-section { display: flex; min-height: 0; flex: 1 1 auto; flex-direction: column; padding: 2.2vh max(var(--page-gutter), env(safe-area-inset-right, 0px)) 2.4vh max(var(--page-gutter), env(safe-area-inset-left, 0px)); }
   .section-heading { width: 100%; max-width: none; margin: 0 auto 1.6vh; }
   .section-heading h2 { margin-top: .8vh; font-size: 26px; font-size: clamp(26px, 4.2vh, 52px); }
@@ -1316,7 +1319,8 @@ html.legacy .qr-item:focus { outline: 2px solid #c7f657; outline-offset: 4px; bo
 /* Низкая горизонталь: 7.2vh на 480px — это 35px, а кнопки шапки 38px.
    Поднимаем шапку до высоты кнопок, чтобы их край не обрезался. */
 @media (orientation: landscape) and (max-height: 500px) and (min-width: 620px) {
-  .site-header, .routes-header { height: max(7.2vh, 44px); flex-basis: max(7.2vh, 44px); }
+  .site-header { height: max(7.2vh, 44px); flex-basis: max(7.2vh, 44px); }
+  .routes-header { min-height: 44px; }
 }
 
 /* Горизонталь (телефон, планшет, ТВ): низкий кадр не вмешал высоту попапов.

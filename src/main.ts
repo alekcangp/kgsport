@@ -114,7 +114,8 @@ let cruiseToggle: (() => void) | null = null;
 let locateToggle: (() => void) | null = null;
 let stopGeolocation: (() => void) | null = null;
 /** Отписка от оконных слушателей жестов круиза при удалении карты. */
-let cruiseGestureController: AbortController | null = null;
+/** Снятие жестовых слушателей карты (без AbortController — его нет в старых WebView). */
+let cruiseGestureCleanup: (() => void) | null = null;
 
 // Палитра Okabe–Ito: цветослепобезопасные цвета для трассы и маркеров.
 const OKABE_ITO = {
@@ -633,7 +634,7 @@ function destroyMap() {
   }
   const map = currentMap;
   currentMap = null;
-  if (cruiseGestureController) { cruiseGestureController.abort(); cruiseGestureController = null; }
+  if (cruiseGestureCleanup) { cruiseGestureCleanup(); cruiseGestureCleanup = null; }
   if (map) {
     try {
       map.remove();
@@ -831,10 +832,10 @@ function renderGallery(tracks: Track[]) {
                 <div class="art-orbit art-orbit-one"></div>
                 <div class="art-orbit art-orbit-two"></div>
                 <div class="snowfall" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-                <div class="hero-logo-frame" role="img" aria-label="Крутая горка — лыжные трассы">
+                <button class="hero-logo-frame" type="button" aria-label="Крутая горка — лыжные трассы">
                   <video id="hero-logo-video" class="hero-logo-video" autoplay muted loop playsinline preload="none" poster="./og-image.png" aria-hidden="true"></video>
                   <img class="hero-logo-fallback" src="./og-image.png" alt="" aria-hidden="true">
-                </div>
+                </button>
               </div>
               <span class="art-coordinate">55°21′49″N &nbsp; 73°13′00″E</span>
             </div>
@@ -846,14 +847,14 @@ function renderGallery(tracks: Track[]) {
               <div class="hero-fact"><strong>${maxAscentM}<i> м</i></strong><span>НАБОР ВЫСОТЫ</span></div>
             </div>
             <div class="hero-qr-row">
-              <div class="qr-item">
+              <button class="qr-item" type="button">
                 <canvas id="site-qr" width="144" height="144" role="img" aria-label="QR-код: веб-сайт Крутая горка"></canvas>
                 <span class="qr-caption">Веб-сайт</span>
-              </div>
-              <div class="qr-item">
+              </button>
+              <button class="qr-item" type="button">
                 <canvas id="android-qr" width="144" height="144" role="img" aria-label="QR-код: APK-приложение для Android"></canvas>
                 <span class="qr-caption">Скачать</span>
-              </div>
+              </button>
             </div>
           </div>
 
@@ -881,16 +882,16 @@ function renderGallery(tracks: Track[]) {
   document.getElementById('show-home')!.addEventListener('click', () => goHomeFromRoutes());
 
   // Клик по логотипу запускает полный суточный цикл солнца и гор.
-  document.querySelector<HTMLElement>('.hero-logo-frame')?.addEventListener('click', runSunCycle);
+  const logoFrame = document.querySelector<HTMLElement>('.hero-logo-frame');
+  if (logoFrame) attachActivation(logoFrame, runSunCycle);
 
   homeVideo = document.getElementById('hero-logo-video') as HTMLVideoElement | null;
 
   const grid = document.getElementById('grid')!;
   for (const t of viewableTracks) {
-    const card = document.createElement('div');
+    const card = document.createElement('button');
+    card.type = 'button';
     card.className = 'track-card';
-    card.tabIndex = 0;
-    card.setAttribute('role', 'button');
     const distanceLabel = roundedDistanceLabel(t.distanceKm);
     const word = difficultyWord(t.id);
     const description = TRACK_DESCRIPTIONS[t.id];
@@ -908,13 +909,7 @@ function renderGallery(tracks: Track[]) {
         <div class="track-card-bottom"><span class="track-difficulty"><strong class="difficulty-${difficultyLevel(t.id)}">${word}</strong></span><span class="track-ascent">${uiIcon('mountain')} ${t.ascentM} м <i>набор высоты</i></span></div>
       </div>`;
     const openTrack = () => showViewer(t);
-    card.addEventListener('click', openTrack);
-    card.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        openTrack();
-      }
-    });
+    attachActivation(card, openTrack);
     grid.appendChild(card);
   }
   renderQr(document.getElementById('site-qr') as HTMLCanvasElement, SITE_URL);
@@ -1324,21 +1319,31 @@ async function initViewer(t: Track, requestId: number) {
   // (например, при синтетических жестах), а жест пользователя надо поймать
   // в любом случае — и обязательно отпустить после окончания.
   const gestureCanvas = map.getCanvas();
-  const gestureSignals = new AbortController();
-  cruiseGestureController = gestureSignals;
-  const { signal: gestureSignal } = gestureSignals;
-  gestureCanvas.addEventListener('pointerdown', suspendCruiseFollow);
-  gestureCanvas.addEventListener('mousedown', suspendCruiseFollow);
-  gestureCanvas.addEventListener('touchstart', suspendCruiseFollow, { passive: true });
-  gestureCanvas.addEventListener('wheel', () => {
+  const onGestureWheel = () => {
     suspendCruiseFollow();
     scheduleCruiseFollowResume();
-  }, { passive: true });
-  window.addEventListener('pointerup', scheduleCruiseFollowResume, { signal: gestureSignal });
-  window.addEventListener('pointercancel', scheduleCruiseFollowResume, { signal: gestureSignal });
-  window.addEventListener('mouseup', scheduleCruiseFollowResume, { signal: gestureSignal });
-  window.addEventListener('touchend', scheduleCruiseFollowResume, { signal: gestureSignal });
-  window.addEventListener('touchcancel', scheduleCruiseFollowResume, { signal: gestureSignal });
+  };
+  // Слушатели снимаем вручную при уходе с карты: addEventListener({ signal })
+  // поддерживается только с Chromium 90, а в старом WebView молча не работает.
+  const gestureListeners: Array<[EventTarget, string, EventListener, AddEventListenerOptions | undefined]> = [
+    [gestureCanvas, 'pointerdown', suspendCruiseFollow, undefined],
+    [gestureCanvas, 'mousedown', suspendCruiseFollow, undefined],
+    [gestureCanvas, 'touchstart', suspendCruiseFollow, { passive: true }],
+    [gestureCanvas, 'wheel', onGestureWheel, { passive: true }],
+    [window, 'pointerup', scheduleCruiseFollowResume, undefined],
+    [window, 'pointercancel', scheduleCruiseFollowResume, undefined],
+    [window, 'mouseup', scheduleCruiseFollowResume, undefined],
+    [window, 'touchend', scheduleCruiseFollowResume, undefined],
+    [window, 'touchcancel', scheduleCruiseFollowResume, undefined],
+  ];
+  for (const [target, type, handler, options] of gestureListeners) {
+    target.addEventListener(type, handler, options);
+  }
+  cruiseGestureCleanup = () => {
+    for (const [target, type, handler, options] of gestureListeners) {
+      target.removeEventListener(type, handler, options);
+    }
+  };
 
   // --- Ориентация вида: поворот/наклон/сброс кнопками ---
   // Нужно на Android TV и для USB-мыши, где нет правой кнопки, а штатный
@@ -2776,6 +2781,9 @@ function openInstallPopup() {
   `;
 
   document.body.appendChild(overlay);
+  // Клик, которым открыли попап, не должен сразу его закрыть (TV-мышь
+  // иногда присылает двойное событие на одно нажатие).
+  const openedAt = Date.now();
 
   const closeButton = document.getElementById('download-popup-close') as HTMLButtonElement;
   const okButton = document.getElementById('download-popup-btn') as HTMLButtonElement;
@@ -2811,10 +2819,73 @@ function openInstallPopup() {
   closeButton.addEventListener('click', closePopup);
   okButton.addEventListener('click', closePopup);
   overlay.addEventListener('click', (event) => {
-    if (event.target === overlay) closePopup();
+    if (event.target === overlay && Date.now() - openedAt > 350) closePopup();
   });
   document.addEventListener('keydown', onKeyDown);
   okButton.focus();
+}
+
+/**
+ * Навешивает активацию на элемент: клик мыши, касание, Enter/Space.
+ * На Android TV мышь иногда не присылает click для div и кнопок с вложенным
+ * canvas/video, поэтому ловим и отпускание кнопки (pointerup/mouseup/touchend).
+ * Повторные события одного нажатия отсекаются по времени.
+ */
+function attachActivation(el: HTMLElement, handler: () => void) {
+  let pressed = false;
+  let startX = 0;
+  let startY = 0;
+  let lastFired = 0;
+
+  const readPoint = (event: Event): [number, number] | null => {
+    const mouse = event as MouseEvent;
+    if (typeof mouse.clientX === 'number' && typeof mouse.clientY === 'number') {
+      return [mouse.clientX, mouse.clientY];
+    }
+    const touch = event as TouchEvent;
+    const list = touch.changedTouches?.length ? touch.changedTouches : touch.touches;
+    if (list && list.length) return [list[0].clientX, list[0].clientY];
+    return null;
+  };
+
+  const fire = (event: Event) => {
+    const now = Date.now();
+    if (now - lastFired < 400) return;
+    lastFired = now;
+    event.preventDefault();
+    handler();
+  };
+
+  const onDown = (event: Event) => {
+    pressed = true;
+    const point = readPoint(event);
+    startX = point ? point[0] : 0;
+    startY = point ? point[1] : 0;
+  };
+
+  const onUp = (event: Event) => {
+    if (!pressed) return;
+    pressed = false;
+    const point = readPoint(event);
+    // Свайп или прокрутка, начатые на элементе, его не нажимают.
+    if (point && (Math.abs(point[0] - startX) > 12 || Math.abs(point[1] - startY) > 12)) return;
+    fire(event);
+  };
+
+  const onCancel = () => { pressed = false; };
+
+  el.addEventListener('pointerdown', onDown);
+  el.addEventListener('mousedown', onDown);
+  el.addEventListener('touchstart', onDown, { passive: true });
+  el.addEventListener('pointerup', onUp);
+  el.addEventListener('mouseup', onUp);
+  el.addEventListener('touchend', onUp);
+  el.addEventListener('pointercancel', onCancel);
+  el.addEventListener('touchcancel', onCancel);
+  el.addEventListener('click', fire);
+  el.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') fire(event);
+  });
 }
 
 /** Делает плитку с маленьким QR-кодом кнопкой: по клику открывается крупный код. */
@@ -2822,17 +2893,8 @@ function attachQrTrigger(id: string, onActivate: () => void) {
   const item = document.getElementById(id)?.closest<HTMLElement>('.qr-item');
   if (!item) return;
   const caption = item.querySelector('.qr-caption')?.textContent ?? 'QR-код';
-  item.tabIndex = 0;
-  item.setAttribute('role', 'button');
   item.setAttribute('aria-label', `${caption}: открыть QR-код крупнее`);
-  const activate = (event: Event) => {
-    event.preventDefault();
-    onActivate();
-  };
-  item.addEventListener('click', activate);
-  item.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' || event.key === ' ') activate(event);
-  });
+  attachActivation(item, onActivate);
 }
 
 /** Попап с крупным QR-кодом: каркас тот же, что у окна скачивания трека. */
@@ -2860,6 +2922,7 @@ function openQrPopup(options: QrPopupOptions) {
   `;
 
   document.body.appendChild(overlay);
+  const openedAt = Date.now();
 
   // Версия релиза приходит из сети уже после отрисовки: запоминаем подпись,
   // чтобы обновить её в открытом попапе, а не ждать повторного открытия.
@@ -2913,7 +2976,7 @@ function openQrPopup(options: QrPopupOptions) {
     closePopup();
   });
   overlay.addEventListener('click', (e) => {
-    if (e.target === overlay) closePopup();
+    if (e.target === overlay && Date.now() - openedAt > 350) closePopup();
   });
   document.addEventListener('keydown', onEsc);
   closeButton.focus();
@@ -2949,6 +3012,7 @@ function openDownloadPopup(t: Track) {
   `;
 
   document.body.appendChild(overlay);
+  const openedAt = Date.now();
 
   // Генерируем QR‑код с абсолютной ссылкой на трек
   QRCode.toCanvas(document.getElementById('download-qr') as HTMLCanvasElement, downloadUrl, {
@@ -2995,7 +3059,7 @@ function openDownloadPopup(t: Track) {
     closePopup();
   });
   overlay.addEventListener('click', (e) => {
-    if (e.target === overlay) closePopup();
+    if (e.target === overlay && Date.now() - openedAt > 350) closePopup();
   });
   document.addEventListener('keydown', onEsc);
   closeButton.focus();
@@ -3134,6 +3198,9 @@ function installRemoteNavigation() {
   // Enter/OK на карте уводит фокус в шапку: дальше стрелки водят по кнопкам.
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter') return;
+    // Enter, которым открыли трассу в списке, уже обработан карточкой:
+    // без этой проверки он всплывал сюда и сразу переводил фокус на «К трассам».
+    if (event.defaultPrevented) return;
     if ((document.activeElement as HTMLElement | null)?.id !== 'map') return;
     const back = document.getElementById('back');
     if (back) {
