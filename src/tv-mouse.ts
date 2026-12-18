@@ -1,13 +1,20 @@
 /**
- * Временная диагностика мыши на ТВ-APK.
+ * Мышь на ТВ-APK.
  *
- * Выяснилось, что WebView присылает в страницу правильные CSS-координаты
- * (0…ширина страницы), поэтому координаты здесь больше не пересчитываются.
- * Оверлей показывает последние события из WebView и из нативного слоя
- * (MainActivity, мост KgsMouse), чтобы увидеть, где теряется клик в правой
- * половине экрана. Оверлей убрать после диагностики.
+ * На этом ТВ WebView присылает в страницу правильные координаты наведения
+ * (курсор доходит до правого края, mousemove попадает в нужный элемент), но
+ * нажатие в правой половине приходит с неверными координатами — страница
+ * получает клик не туда. Поэтому:
+ *  1) нативный слой (MainActivity) по отпусканию кнопки мыши передаёт сюда
+ *     точку клика в пикселях WebView через window.KgsMouseTap;
+ *  2) если страница уже получила нажатие в этой же точке, ничего не делаем;
+ *  3) если нажатие пришло в другую точку (или не пришло), отправляем click
+ *     в элемент, который реально лежит под курсором.
+ *
+ * Оверлей оставлен временно для проверки на устройстве.
  */
 
+/** Мост нативной оболочки (kgapk): координаты последних событий мыши. */
 type KgsMouseBridge = {
   getLastDownX(): number;
   getLastDownY(): number;
@@ -22,11 +29,19 @@ type KgsMouseBridge = {
   getViewHeight(): number;
 };
 
+type KgsMouseTapWindow = Window & {
+  KgsMouseTap?: (viewX: number, viewY: number) => string;
+};
+
 const PRESS_TYPES = ['pointerdown', 'mousedown', 'touchstart'];
 const RELEASE_TYPES = ['pointerup', 'mouseup', 'touchend', 'pointercancel', 'touchcancel'];
 const CLICK_TYPES = ['click', 'dblclick', 'contextmenu', 'auxclick'];
 const MOVE_TYPES = ['pointermove', 'mousemove', 'touchmove'];
 const WATCHED_TYPES = [...PRESS_TYPES, ...RELEASE_TYPES, ...CLICK_TYPES, ...MOVE_TYPES];
+
+/** Нажатие считается «тем же», если оно было в этой точке недавно. */
+const PRESS_MATCH_PX = 8;
+const PRESS_MATCH_MS = 2500;
 
 export function installTvMouseDiagnostics(): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -82,9 +97,14 @@ export function installTvMouseDiagnostics(): void {
   let lastDown = 'нет';
   let lastUp = 'нет';
   let lastClick = 'нет';
+  let lastTap = 'нет';
   let rightDown = 0;
   let rightUp = 0;
   let rightClick = 0;
+  let syntheticTaps = 0;
+  let lastPressAt = 0;
+  let lastPressX = 0;
+  let lastPressY = 0;
 
   const formatAge = (ms: number) => {
     if (!Number.isFinite(ms) || ms < 0) return '—';
@@ -121,6 +141,7 @@ export function installTvMouseDiagnostics(): void {
     lines.push(`down: ${lastDown}`);
     lines.push(`up: ${lastUp}`);
     lines.push(`click: ${lastClick}`);
+    lines.push(`tap: ${lastTap} (${syntheticTaps})`);
     debugEl.textContent = lines.join('\n');
   };
 
@@ -133,6 +154,72 @@ export function installTvMouseDiagnostics(): void {
     }, 120);
   };
   refreshDebug();
+
+  /**
+   * Клик из нативного слоя: нативный слой знает реальную точку нажатия.
+   * Возвращает короткий статус для отладки.
+   */
+  const tapAt = (rawX: number, rawY: number): string => {
+    const rawViewX = Number(rawX);
+    const rawViewY = Number(rawY);
+    if (!Number.isFinite(rawViewX) || !Number.isFinite(rawViewY)) return 'bad';
+    const { width, height } = viewportSize();
+    if (!(width > 0) || !(height > 0)) return 'no viewport';
+    // Пиксели WebView -> CSS-пиксели страницы. Ширину WebView берём из моста:
+    // она всегда совпадает с физическим размером окна.
+    let nativeWidth = 0;
+    let nativeHeight = 0;
+    if (bridge) {
+      try {
+        nativeWidth = Number(bridge.getViewWidth());
+        nativeHeight = Number(bridge.getViewHeight());
+      } catch {
+        nativeWidth = 0;
+        nativeHeight = 0;
+      }
+    }
+    const ratioX = nativeWidth > 0 ? width / nativeWidth : 1 / (window.devicePixelRatio || 1);
+    const ratioY = nativeHeight > 0 ? height / nativeHeight : 1 / (window.devicePixelRatio || 1);
+    const x = rawViewX * ratioX;
+    const y = rawViewY * ratioY;
+    const cx = Math.min(width - 1, Math.max(0, x));
+    const cy = Math.min(height - 1, Math.max(0, y));
+    const now = Date.now();
+    const pressMatches =
+      now - lastPressAt <= PRESS_MATCH_MS &&
+      Math.abs(cx - lastPressX) <= PRESS_MATCH_PX &&
+      Math.abs(cy - lastPressY) <= PRESS_MATCH_PX;
+    // Страница уже получила нажатие в этой точке — клик не дублируем.
+    if (pressMatches) {
+      lastTap = `свой ${Math.round(cx)},${Math.round(cy)}`;
+      scheduleRefresh();
+      return 'own';
+    }
+    if (typeof document.elementFromPoint !== 'function') return 'no hit test';
+    const target = document.elementFromPoint(cx, cy);
+    if (!target) {
+      lastTap = `пусто ${Math.round(cx)},${Math.round(cy)}`;
+      scheduleRefresh();
+      return 'empty';
+    }
+    const init: MouseEventInit = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      clientX: cx,
+      clientY: cy,
+      screenX: cx,
+      screenY: cy,
+      button: 0,
+    };
+    target.dispatchEvent(new MouseEvent('click', init));
+    syntheticTaps += 1;
+    lastTap = `синт ${Math.round(cx)},${Math.round(cy)} -> ${describeEl(target)}`;
+    scheduleRefresh();
+    return 'click';
+  };
+  (window as KgsMouseTapWindow).KgsMouseTap = tapAt;
 
   const onEvent = (event: Event) => {
     const type = event.type;
@@ -147,7 +234,12 @@ export function installTvMouseDiagnostics(): void {
       lastMove = line;
     } else if (PRESS_TYPES.indexOf(type) >= 0) {
       lastDown = line;
-      if (rightHalf && event.isTrusted) rightDown += 1;
+      if (event.isTrusted) {
+        lastPressAt = Date.now();
+        lastPressX = x;
+        lastPressY = y;
+        if (rightHalf) rightDown += 1;
+      }
     } else if (RELEASE_TYPES.indexOf(type) >= 0) {
       lastUp = line;
       if (rightHalf && event.isTrusted) rightUp += 1;
