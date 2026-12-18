@@ -2250,14 +2250,25 @@ function downloadTrack(file: string) {
 }
 
 /**
- * Признак запуска внутри Android-приложения (ТВ или смартфон): MainActivity
- * добавляет к User-Agent суффиксы KgsTV/2.0 и KgsApp/<версия> и отдаёт нативный мост KgsTheme.
- * Константа нужна ещё и как маркер APK-сборки: по строке KgsTV workflow
- * релиза в kgapk проверяет, что в www попали веб-ассеты kgsport.
+ * Признак запуска внутри Android-приложения: MainActivity отдаёт нативный мост
+ * KgsTheme и добавляет к User-Agent тег KgsApp/<версия>.
+ */
+const IS_APK_SHELL =
+  typeof (window as Window & { KgsTheme?: unknown }).KgsTheme !== 'undefined' ||
+  /KgsApp\//.test(navigator.userAgent) ||
+  /KgsTV\//.test(navigator.userAgent);
+
+/**
+ * Телевизор, а не смартфон. Один и тот же APK ставится и на ТВ, и на телефон,
+ * поэтому мост KgsTheme есть на обоих устройствах. Надёжный признак ТВ —
+ * отсутствие тачскрина. Если WebView не отдаёт maxTouchPoints, смотрим тег
+ * KgsTV/2.0: MainActivity ставит его только на телевизоре.
  */
 const IS_TV_APK =
-  /KgsTV\/2\.0/.test(navigator.userAgent) ||
-  typeof (window as Window & { KgsTheme?: unknown }).KgsTheme !== 'undefined';
+  IS_APK_SHELL &&
+  (typeof navigator.maxTouchPoints === 'number'
+    ? navigator.maxTouchPoints === 0
+    : /KgsTV\/2\.0/.test(navigator.userAgent));
 
 if (IS_TV_APK) {
   document.documentElement.classList.add('tv');
@@ -2460,14 +2471,16 @@ let apkReleaseLastAttemptAt = 0;
 function applyApkRelease(tag: string, commit: string) {
   if (!tag) return;
   const changed = tag !== apkReleaseVersion || commit !== apkReleaseCommit;
+  const firstVerification = !apkReleaseVerified;
   apkReleaseVersion = tag;
   apkReleaseCommit = commit;
   // Номер версии подтвердил GitHub: только теперь его можно показывать.
   apkReleaseVerified = true;
   // Ссылка могла остаться от уже закрытого попапа — такие не трогаем.
   if (apkSubtitleEl?.isConnected && apkSubtitleText) apkSubtitleEl.textContent = apkSubtitleText();
-  // В APK после ответа GitHub перерисовываем плашку обновления.
-  if (changed) renderInstallHint();
+  // В APK после ответа GitHub перерисовываем плашку обновления. Первое
+  // подтверждение важно даже без смены тега: плашка ждёт именно его.
+  if (changed || firstVerification) renderInstallHint();
 }
 
 function refreshApkRelease(force = false) {
@@ -2476,8 +2489,10 @@ function refreshApkRelease(force = false) {
   // Пока версия не подтверждена сетью, каждое открытие попапа проверяет её
   // заново: частые повторы ограничивает только защита от параллельных запросов.
   if (force && apkReleaseVerified && now - apkReleaseLastAttemptAt < APK_RELEASE_FORCE_MIN_GAP_MS) return;
+  // Свежий кэш экономит запрос, но только когда номер уже подтверждён в этом
+  // запуске: иначе подпись и плашка ждали бы ответа до следующего открытия.
   const cached = readApkReleaseCache();
-  if (!force && cached && now - cached.checkedAt < APK_RELEASE_REVALIDATE_MS) return;
+  if (!force && apkReleaseVerified && cached && now - cached.checkedAt < APK_RELEASE_REVALIDATE_MS) return;
   apkReleaseFetching = true;
   apkReleaseLastAttemptAt = now;
   touchApkReleaseCheck(now);
@@ -2724,7 +2739,8 @@ function renderInstallHint() {
   if (!host) return;
   host.innerHTML = '';
 
-  if (IS_TV_APK) {
+  // В APK подсказка об установке не нужна: там бывает только плашка обновления.
+  if (IS_APK_SHELL) {
     renderAppUpdateHint(host);
     return;
   }
@@ -2760,6 +2776,9 @@ function renderInstallHint() {
  * DownloadListener MainActivity), крестик скрывает плашку до следующего релиза.
  */
 function renderAppUpdateHint(host: HTMLElement) {
+  // Без ответа GitHub номер версии не подтверждён: плашку не показываем,
+  // иначе она висит с устаревшим номером из кэша.
+  if (!apkReleaseVerified) return;
   if (!apkReleaseVersion || !isApkUpdateAvailable()) return;
   const latest = apkReleaseVersion;
 
