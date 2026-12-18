@@ -8,7 +8,7 @@ import { lineString, nearestPointOnLine } from '@turf/turf';
 import { cumulativeDistancesKm, escapeHtml, haversineKm, isViewableTrackFile, lineCoordinates, minMax, positionAtDistance, resolveElevations, slopeAngleAtDistance, trackFileUrl, valueAtDistance } from './track-utils';
 import { IMAGERY_TILES_TEMPLATE, imageryTileUrls, TERRAIN_TILES_TEMPLATE, terrainTileUrls, tileBudgetFromEstimate, warmTileCache, type NetworkInformationLike } from './tile-cache';
 import { ANDROID_RELEASES_API, ANDROID_URL, SITE_URL } from './config';
-import { fetchCurrentTemperature } from './weather';
+import { fetchCurrentWeather, type CurrentWeather } from './weather';
 import { installTvMouse } from './tv-mouse';
 import { registerSW } from 'virtual:pwa-register';
 
@@ -83,7 +83,7 @@ let profileBase: HTMLCanvasElement | null = null;
 const logoMotionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
 let sunClockTimer: ReturnType<typeof setInterval> | null = null;
 let weatherTimer: ReturnType<typeof setInterval> | null = null;
-let lastTemperature: number | null = null;
+let lastWeather: CurrentWeather | null = null;
 
 // Dev-предпросмотр времени суток: ?hour=6.5 (фиксированный час) или ?cycle (полный цикл за ~24с).
 const sunPreviewParams = new URLSearchParams(window.location.search);
@@ -422,38 +422,59 @@ function formatTemperature(value: number): string {
   return `${rounded < 0 ? '\u2212' : ''}${Math.abs(rounded)}°`;
 }
 
-/** Показывает температуру в шапке или прячет, если данных нет. */
-function showTemperature(value: number | null) {
+/** Стороны света по кругу: 0° — север, 90° — восток. */
+const WIND_DIRECTIONS = ['С', 'СВ', 'В', 'ЮВ', 'Ю', 'ЮЗ', 'З', 'СЗ'];
+
+/** Направление ветра словами: 45° — «СВ». */
+function formatWindDirection(degrees: number): string {
+  const index = Math.round(((degrees % 360) + 360) % 360 / 45) % WIND_DIRECTIONS.length;
+  return WIND_DIRECTIONS[index];
+}
+
+/** Текст погоды в шапке: «−12° · СВ 4 м/с». */
+function formatWeather(weather: CurrentWeather): string {
+  const parts = [formatTemperature(weather.temperature)];
+  if (weather.windSpeed !== null) {
+    const speed = `${Math.round(weather.windSpeed)} м/с`;
+    parts.push(weather.windDirection === null
+      ? speed
+      : `${formatWindDirection(weather.windDirection)} ${speed}`);
+  }
+  return parts.join(' · ');
+}
+
+/** Показывает погоду в шапке или прячет, если данных нет. */
+function showWeather(weather: CurrentWeather | null) {
   const el = document.querySelector<HTMLElement>('.header-temp');
   if (!el) return;
-  if (value === null) {
+  if (weather === null) {
     el.hidden = true;
     el.textContent = '';
     return;
   }
-  el.textContent = formatTemperature(value);
+  el.textContent = formatWeather(weather);
   el.hidden = false;
 }
 
-/** Тянет текущую температуру. Без сети/при ошибке — не показываем (как и просили). */
-async function refreshTemperature() {
+/** Тянет текущую погоду. Без сети/при ошибке — не показываем (как и просили). */
+async function refreshWeather() {
   try {
-    const value = await fetchCurrentTemperature();
-    lastTemperature = value;
-    showTemperature(value);
+    const value = await fetchCurrentWeather();
+    lastWeather = value;
+    showWeather(value);
   } catch {
-    lastTemperature = null;
-    showTemperature(null);
+    lastWeather = null;
+    showWeather(null);
   }
 }
 
 function startWeatherClock() {
-  showTemperature(lastTemperature);
-  void refreshTemperature();
+  showWeather(lastWeather);
+  void refreshWeather();
   // init() может выполниться повторно (кнопка «Повторить»), поэтому прошлый
   // таймер гасим — иначе опросы погоды копятся с каждым повтором.
   if (weatherTimer !== null) clearInterval(weatherTimer);
-  weatherTimer = setInterval(() => { void refreshTemperature(); }, 15 * 60 * 1000);
+  weatherTimer = setInterval(() => { void refreshWeather(); }, 15 * 60 * 1000);
 }
 
 let profileResizeFrame: number | null = null;
@@ -813,7 +834,7 @@ function renderGallery(tracks: Track[]) {
         <section id="home-screen" class="home-screen" aria-labelledby="hero-title">
           <div class="hero-sun" aria-hidden="true"></div>
           <header class="site-header">
-            <span class="header-kicker"><span class="status-dot"></span><span>КРУТАЯ ГОРКА <i>·</i> ОМСК</span><span class="header-temp" hidden></span></span>
+            <span class="header-kicker"><span class="status-dot"></span><span class="header-place">КРУТАЯ ГОРКА <i>·</i> ОМСК</span><span class="header-temp" hidden></span></span>
             <span class="header-clock" aria-hidden="true" hidden><span class="header-clock-ghost">88:88</span><span class="header-clock-time">--:--</span></span>
             <span class="header-link"><span class="season-icon">${uiIcon('snowflake')}</span> <span class="season-label">ЗИМНИЙ СЕЗОН</span></span>
           </header>
@@ -947,7 +968,7 @@ function renderGallery(tracks: Track[]) {
   if (sunPreviewActive || sunBadgePersist) showSunClock();
   updateSunByTime();
   updateSeason();
-  showTemperature(lastTemperature);
+  showWeather(lastWeather);
 }
 
 async function drawThumbnail(t: Track) {
@@ -2920,25 +2941,45 @@ function copyPlainText(text: string): boolean {
   return copied;
 }
 
+/** Показывает короткую подсказку вместо подсказки внизу попапа и возвращает прежний текст. */
+function flashPopupHint(button: HTMLButtonElement, text: string) {
+  const hint = button.closest('.download-popup')?.querySelector<HTMLElement>('.download-popup-hint');
+  if (!hint) return;
+  hint.dataset.restoreText ??= hint.textContent ?? '';
+  hint.textContent = text;
+  window.setTimeout(() => {
+    if (!hint.isConnected) return;
+    hint.textContent = hint.dataset.restoreText ?? '';
+    delete hint.dataset.restoreText;
+  }, 2500);
+}
+
 /**
- * Делится ссылкой: системное окно «Поделиться», если оно есть,
+ * Делится ссылкой: системное окно «Поделиться» из APK или браузера,
  * иначе копирует адрес в буфер обмена.
  */
 async function shareSiteLink(url: string, button: HTMLButtonElement) {
   const title = button.getAttribute('title') ?? 'Поделиться';
-  try {
-    if (typeof navigator.share === 'function') {
+  // В APK окно «Поделиться» открывает нативная сторона: в WebView своей кнопки нет.
+  const bridge = (window as Window & { KgsShare?: { shareLink?: (url: string, title: string) => void } }).KgsShare;
+  if (typeof bridge?.shareLink === 'function') {
+    bridge.shareLink(url, document.title);
+    return;
+  }
+  if (typeof navigator.share === 'function') {
+    try {
       await navigator.share({ url, title: document.title });
       return;
+    } catch (error) {
+      // Закрытое пользователем окно — не ошибка, копировать не нужно.
+      if (error instanceof DOMException && error.name === 'AbortError') return;
     }
-    const copied = navigator.clipboard?.writeText
-      ? await navigator.clipboard.writeText(url).then(() => true, () => false)
-      : copyPlainText(url);
-    button.setAttribute('title', copied ? 'Ссылка скопирована' : 'Не удалось поделиться');
-    window.setTimeout(() => button.setAttribute('title', title), 2000);
-  } catch {
-    button.setAttribute('title', title);
   }
+  // Копируем после окна «Поделиться»: буфер может быть уже недоступен.
+  const copied = copyPlainText(url);
+  flashPopupHint(button, copied ? 'Ссылка скопирована' : 'Не удалось скопировать ссылку');
+  button.setAttribute('title', copied ? 'Ссылка скопирована' : 'Не удалось поделиться');
+  window.setTimeout(() => button.setAttribute('title', title), 2000);
 }
 
 /** Попап с крупным QR-кодом: каркас тот же, что у окна скачивания трека. */

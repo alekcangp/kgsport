@@ -239,8 +239,10 @@ export function installTvMouse(): void {
   const wheelAt = (rawX: number, rawY: number, rawDelta?: number): void => {
     const point = toPagePoint(rawX, rawY);
     if (!point) return;
+    // Native присылает шаг как в Android: вверх — плюс. В DOM наоборот:
+    // вверх (зум внутрь) — отрицательная deltaY, поэтому знак меняем.
     const delta = Number(rawDelta);
-    const deltaY = Number.isFinite(delta) && delta !== 0 ? delta : -100;
+    const deltaY = Number.isFinite(delta) && delta !== 0 ? -delta : -100;
     // Страница уже прокрутила сама — второй зум не нужен.
     if (Date.now() - lastWheelAt <= WHEEL_MATCH_MS) return;
     const target = hitTest(point.x, point.y);
