@@ -957,8 +957,8 @@ function renderGallery(tracks: Track[]) {
       subtitle: apkReleaseLabel(),
       liveSubtitle: apkReleaseLabel,
       url: ANDROID_URL,
-      // Кнопка нужна и в браузере, и внутри APK: там она обновляет приложение.
-      download: true,
+      // На телефоне кнопка обновляет приложение, на ТВ её скрываем.
+      download: !IS_TV_APK,
       hint: 'Отсканируйте QR-код камерой телефона',
     });
   });
@@ -2448,6 +2448,11 @@ let apkReleaseCommit: string = initialApkRelease?.commit || '';
 /** Открытый попап с версией APK: обновляем подпись, когда пришёл свежий тег. */
 let apkSubtitleEl: HTMLElement | null = null;
 let apkSubtitleText: (() => string) | null = null;
+/**
+ * Версию подтвердил GitHub в этом запуске. Номер из кэша без ответа не
+ * показываем: он мог устареть, а в попапе висел бы старый релиз.
+ */
+let apkReleaseVerified = false;
 /** Запрос версии уже летит: второй не нужен, подпись обновится из первого. */
 let apkReleaseFetching = false;
 let apkReleaseLastAttemptAt = 0;
@@ -2455,25 +2460,29 @@ let apkReleaseLastAttemptAt = 0;
 function applyApkRelease(tag: string, commit: string) {
   if (!tag) return;
   const changed = tag !== apkReleaseVersion || commit !== apkReleaseCommit;
-  if (!changed) return;
   apkReleaseVersion = tag;
   apkReleaseCommit = commit;
+  // Номер версии подтвердил GitHub: только теперь его можно показывать.
+  apkReleaseVerified = true;
   // Ссылка могла остаться от уже закрытого попапа — такие не трогаем.
   if (apkSubtitleEl?.isConnected && apkSubtitleText) apkSubtitleEl.textContent = apkSubtitleText();
   // В APK после ответа GitHub перерисовываем плашку обновления.
-  renderInstallHint();
+  if (changed) renderInstallHint();
 }
 
 function refreshApkRelease(force = false) {
   if (apkReleaseFetching) return;
   const now = Date.now();
-  if (force && now - apkReleaseLastAttemptAt < APK_RELEASE_FORCE_MIN_GAP_MS) return;
+  // Пока версия не подтверждена сетью, каждое открытие попапа проверяет её
+  // заново: частые повторы ограничивает только защита от параллельных запросов.
+  if (force && apkReleaseVerified && now - apkReleaseLastAttemptAt < APK_RELEASE_FORCE_MIN_GAP_MS) return;
   const cached = readApkReleaseCache();
   if (!force && cached && now - cached.checkedAt < APK_RELEASE_REVALIDATE_MS) return;
   apkReleaseFetching = true;
   apkReleaseLastAttemptAt = now;
   touchApkReleaseCheck(now);
-  void fetch(ANDROID_RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } })
+  // no-store: иначе WebView отдаёт ответ из кэша и версия не обновляется.
+  void fetch(ANDROID_RELEASES_API, { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' })
     .then((res) => (res.ok ? res.json() : null))
     .then((data: { tag_name?: unknown; body?: unknown } | null) => {
       const tag = typeof data?.tag_name === 'string' ? data.tag_name.trim() : '';
@@ -2572,7 +2581,8 @@ if (IS_TV_APK) {
 
 /** Подпись под заголовком: версия релиза, которую скачивает QR-код. */
 function apkReleaseLabel(): string {
-  return apkReleaseVersion ? `Android · APK ${apkReleaseVersion}` : 'Android · APK';
+  // Номер только после ответа GitHub: без него подпись остаётся без номера.
+  return apkReleaseVerified && apkReleaseVersion ? `Android · APK ${apkReleaseVersion}` : 'Android · APK';
 }
 
 type QrPopupOptions = {
@@ -2585,7 +2595,7 @@ type QrPopupOptions = {
   download?: boolean;
   /** Подпись, которую надо обновить, когда подгрузится версия релиза. */
   liveSubtitle?: () => string;
-  /** Значок «Поделиться» рядом с адресом сайта. */
+  /** Значок «Поделиться» рядом с адресом сайта; на ТВ его нет. */
   share?: boolean;
 };
 
@@ -2999,7 +3009,7 @@ function openQrPopup(options: QrPopupOptions) {
       <h2 id="download-popup-title" class="download-popup-title">${escapeHtml(options.title)}</h2>
       <div class="download-popup-meta">
         <p class="download-popup-track">${escapeHtml(options.subtitle)}</p>
-        ${options.share ? `<button id="download-popup-share" class="download-popup-share" type="button" aria-label="Поделиться адресом сайта" title="Поделиться">${uiIcon('share')}</button>` : ''}
+        ${options.share && !IS_TV_APK ? `<button id="download-popup-share" class="download-popup-share" type="button" aria-label="Поделиться адресом сайта" title="Поделиться">${uiIcon('share')}</button>` : ''}
       </div>
       <div class="download-popup-qr-frame qr-popup-frame">
         <canvas id="qr-popup-canvas" width="360" height="360" class="download-popup-qr qr-popup-canvas" role="img" aria-label="QR-код: ${escapeHtml(options.subtitle)}"></canvas>
@@ -3097,10 +3107,10 @@ function openDownloadPopup(t: Track) {
       <div class="download-popup-qr-frame">
         <canvas id="download-qr" width="200" height="200" class="download-popup-qr" role="img" aria-label="QR-код для скачивания файла трассы (${fileFormat})"></canvas>
       </div>
-      <button id="download-popup-btn" class="download-popup-button" type="button">
+      ${IS_TV_APK ? '' : `<button id="download-popup-btn" class="download-popup-button" type="button">
         ${uiIcon('down')}
         Скачать на устройство
-      </button>
+      </button>`}
       <p class="download-popup-hint">Отсканируйте QR-код камерой телефона</p>
     </section>
   `;
@@ -3118,7 +3128,8 @@ function openDownloadPopup(t: Track) {
   });
 
   const closeButton = document.getElementById('download-popup-close') as HTMLButtonElement;
-  const downloadButton = document.getElementById('download-popup-btn') as HTMLButtonElement;
+  // На ТВ кнопки нет: скачивание файла увело бы пользователя из приложения.
+  const downloadButton = document.getElementById('download-popup-btn') as HTMLButtonElement | null;
   const onEsc = (event: KeyboardEvent) => {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -3127,7 +3138,7 @@ function openDownloadPopup(t: Track) {
     }
     if (event.key !== 'Tab') return;
 
-    const focusable = [closeButton, downloadButton];
+    const focusable = downloadButton ? [closeButton, downloadButton] : [closeButton];
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
     if (event.shiftKey && document.activeElement === first) {
@@ -3148,7 +3159,7 @@ function openDownloadPopup(t: Track) {
   closeActiveDownloadPopup = closePopup;
 
   closeButton.addEventListener('click', closePopup);
-  downloadButton.addEventListener('click', () => {
+  downloadButton?.addEventListener('click', () => {
     downloadTrack(t.file);
     closePopup();
   });
