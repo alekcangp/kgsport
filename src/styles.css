@@ -1126,6 +1126,18 @@ html.legacy button:focus,
 html.legacy a:focus,
 html.legacy [tabindex]:focus { outline: 2px solid #c7f657; outline-offset: 2px; }
 html.legacy #map:focus { outline: none; }
+/* ТВ-пульт: фокус на кнопке «Выбрать трассу» должен быть виден сразу.
+   Кнопка сама лаймовая, а clip-path срезает обычную рамку, поэтому
+   выделяем свечением по контуру (drop-shadow), лёгким увеличением и
+   более светлой заливкой. */
+html.tv .primary-cta:focus,
+html.tv .primary-cta:focus-visible {
+  outline: 3px solid #f3f1e8;
+  outline-offset: 3px;
+  background: linear-gradient(100deg, #e4ff7a 0%, #f5ffb0 58%, #fff59a 100%);
+  filter: drop-shadow(0 0 2px #fff) drop-shadow(0 0 5px #fff) drop-shadow(0 0 14px #f0e442) drop-shadow(0 0 26px rgba(240, 228, 66, .85));
+  transform: translateY(-2px) scale(1.06);
+}
 html.legacy .profile-canvas:focus { outline: 2px solid #c7f657; outline-offset: 2px; }
 html.legacy .map-actions > * + * { margin-left: 8px; }
 html.legacy .map-back > .ui-icon,
