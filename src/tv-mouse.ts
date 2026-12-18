@@ -7,28 +7,82 @@
  * не попадает ни в один элемент и просто игнорируется. Клики слева при этом
  * тоже смещены, но часто ещё попадают в крупные кнопки/карточки.
  *
- * Определяем проблему по первому же mouse-событию за пределами CSS-вьюпорта
- * и дальше пересчитываем координаты в CSS-пиксели (делим на масштаб экрана):
- * подавляем «сырой» клик и отправляем синтетический клик в элемент, который
- * реально находится под курсором. На исправных WebView (и на телефонах, где
- * IS_TV_APK = false) ничего не меняется.
+ * Проблема определяется по первому же событию мыши за пределами CSS-вьюпорта.
+ * Дальше:
+ *  1) геттеры clientX/clientY у MouseEvent (и наследника PointerEvent)
+ *     начинают отдавать координаты, делённые на масштаб экрана. Это чинит
+ *     всех, кто читает event.clientX/clientY: MapLibre, график профиля,
+ *     attachActivation и обычные обработчики;
+ *  2) если WebView ещё и неправильно определяет элемент под курсором,
+ *     исходное событие гасится и пересылается заново (с исправленными
+ *     координатами) в элемент, который реально находится под курсором.
+ *
+ * На исправных WebView (и на телефонах, где IS_TV_APK = false) ничего
+ * не меняется.
  */
-export function installTvMouseCoordinateFix(): void {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
-  const MOVE_TOLERANCE_PX = 12;
-  const FALLBACK_CLICK_DELAY_MS = 90;
+type CoordinateGetter = (this: MouseEvent) => number;
+
+const HANDLED_TYPES = [
+  'pointerdown',
+  'pointermove',
+  'pointerup',
+  'mousedown',
+  'mousemove',
+  'mouseup',
+  'click',
+  'dblclick',
+] as const;
+
+export function installTvMouseCoordinateFix(): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof MouseEvent === 'undefined') return;
 
   let enabled = false;
   let scale = 1;
-  let syntheticDispatch = false;
-  let down: { x: number; y: number } | null = null;
-  let dragged = false;
-  let lastUpWasDrag = false;
-  let fallbackTimer: number | null = null;
-  let lastSyntheticAt = 0;
-  let lastSyntheticX = Number.NaN;
-  let lastSyntheticY = Number.NaN;
+  const syntheticEvents = new WeakSet<Event>();
+
+  const findGetter = (prop: 'clientX' | 'clientY'): CoordinateGetter | undefined => {
+    let proto: object | null = MouseEvent.prototype;
+    while (proto) {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, prop);
+      if (descriptor?.get) return descriptor.get as CoordinateGetter;
+      proto = Object.getPrototypeOf(proto) as object | null;
+    }
+    return undefined;
+  };
+
+  const nativeClientX = findGetter('clientX');
+  const nativeClientY = findGetter('clientY');
+  if (!nativeClientX || !nativeClientY) return;
+
+  // Перехватываем геттеры координат. Значения считаются исправленными только
+  // для доверенных (нативных) событий мыши; синтетические события, включая
+  // наши пересланные, уже несут правильные координаты.
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(MouseEvent.prototype, 'clientX');
+    Object.defineProperty(MouseEvent.prototype, 'clientX', {
+      configurable: true,
+      enumerable: descriptor?.enumerable ?? true,
+      get(this: MouseEvent) {
+        const value = nativeClientX.call(this);
+        if (!enabled || syntheticEvents.has(this) || !this.isTrusted) return value;
+        return value / scale;
+      },
+    });
+    const descriptorY = Object.getOwnPropertyDescriptor(MouseEvent.prototype, 'clientY');
+    Object.defineProperty(MouseEvent.prototype, 'clientY', {
+      configurable: true,
+      enumerable: descriptorY?.enumerable ?? true,
+      get(this: MouseEvent) {
+        const value = nativeClientY.call(this);
+        if (!enabled || syntheticEvents.has(this) || !this.isTrusted) return value;
+        return value / scale;
+      },
+    });
+  } catch {
+    // Не получилось переопределить геттеры — ниже всё равно пересылаем
+    // события с исправленными координатами, когда элемент под курсором другой.
+  }
 
   const viewportSize = () => ({
     width: document.documentElement?.clientWidth || window.innerWidth || 0,
@@ -57,7 +111,7 @@ export function installTvMouseCoordinateFix(): void {
   const enableIfNeeded = (rawX: number, rawY: number) => {
     if (enabled) return;
     const { width, height } = viewportSize();
-    // Здоровый WebView никогда не присылает клик за пределами вьюпорта.
+    // Здоровый WebView никогда не присылает событие за пределами вьюпорта.
     if (rawX < width - 0.5 && rawY < height - 0.5) return;
     const nextScale = candidateScale();
     if (!(nextScale > 1.01)) return;
@@ -65,142 +119,84 @@ export function installTvMouseCoordinateFix(): void {
     enabled = true;
   };
 
-  const correctedPoint = (rawX: number, rawY: number) => {
-    if (!enabled) return null;
-    const { width, height } = viewportSize();
+  const resolveTarget = (rawX: number, rawY: number) => {
     const x = rawX / scale;
     const y = rawY / scale;
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const { width, height } = viewportSize();
     if (x < 0 || y < 0 || x > width + 1 || y > height + 1) return null;
-    return { x, y };
+    if (typeof document.elementFromPoint !== 'function') return null;
+    const target = document.elementFromPoint(x, y);
+    return target ? { x, y, target } : null;
   };
 
-  const elementAt = (rawX: number, rawY: number) => {
-    const point = correctedPoint(rawX, rawY);
-    if (!point || typeof document.elementFromPoint !== 'function') return null;
-    return { point, target: document.elementFromPoint(point.x, point.y) };
-  };
+  const createRetargetedEvent = (event: Event, x: number, y: number): Event | null => {
+    const mouse = event as MouseEvent;
+    const init: MouseEventInit = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      detail: mouse.detail || 0,
+      screenX: x,
+      screenY: y,
+      clientX: x,
+      clientY: y,
+      ctrlKey: mouse.ctrlKey,
+      shiftKey: mouse.shiftKey,
+      altKey: mouse.altKey,
+      metaKey: mouse.metaKey,
+      button: mouse.button,
+      buttons: mouse.buttons,
+    };
 
-  const clearFallback = () => {
-    if (fallbackTimer === null) return;
-    window.clearTimeout(fallbackTimer);
-    fallbackTimer = null;
-  };
-
-  const synthClick = (rawX: number, rawY: number, original: MouseEvent, targetOverride?: Element | null) => {
-    if (syntheticDispatch) return;
-    const resolved = targetOverride ? { point: correctedPoint(rawX, rawY), target: targetOverride } : elementAt(rawX, rawY);
-    if (!resolved || !resolved.point || !resolved.target) return;
-    const { point, target } = resolved;
-    lastSyntheticAt = Date.now();
-    lastSyntheticX = rawX;
-    lastSyntheticY = rawY;
-    syntheticDispatch = true;
-    try {
-      const click = new MouseEvent('click', {
-        bubbles: true,
-        cancelable: true,
-        view: window,
-        detail: 1,
-        button: 0,
-        buttons: 0,
-        clientX: point.x,
-        clientY: point.y,
-        screenX: point.x,
-        screenY: point.y,
-        ctrlKey: original.ctrlKey,
-        shiftKey: original.shiftKey,
-        altKey: original.altKey,
-        metaKey: original.metaKey,
-      });
-      target.dispatchEvent(click);
-    } catch {
-      if (target instanceof HTMLElement) target.click();
-    } finally {
-      syntheticDispatch = false;
+    if (event.type.indexOf('pointer') === 0) {
+      if (typeof PointerEvent !== 'function') return null;
+      const pointer = event as PointerEvent;
+      const pointerInit: PointerEventInit = {
+        ...init,
+        pointerId: pointer.pointerId,
+        width: pointer.width,
+        height: pointer.height,
+        pressure: pointer.pressure,
+        tangentialPressure: pointer.tangentialPressure,
+        tiltX: pointer.tiltX,
+        tiltY: pointer.tiltY,
+        twist: pointer.twist,
+        pointerType: pointer.pointerType,
+        isPrimary: pointer.isPrimary,
+      };
+      return new PointerEvent(event.type, pointerInit);
     }
+
+    return new MouseEvent(event.type, init);
   };
 
-  const wasJustSynthesized = (rawX: number, rawY: number) =>
-    Date.now() - lastSyntheticAt < 600 &&
-    Math.abs(rawX - lastSyntheticX) <= 2 &&
-    Math.abs(rawY - lastSyntheticY) <= 2;
+  const handleEvent = (event: Event) => {
+    if (syntheticEvents.has(event) || !isMouseEvent(event)) return;
 
-  window.addEventListener('mousemove', (event) => {
-    if (syntheticDispatch || !isMouseEvent(event)) return;
-    enableIfNeeded(event.clientX, event.clientY);
-    if (down && (Math.abs(event.clientX - down.x) > MOVE_TOLERANCE_PX || Math.abs(event.clientY - down.y) > MOVE_TOLERANCE_PX)) {
-      dragged = true;
+    const rawX = nativeClientX.call(event);
+    const rawY = nativeClientY.call(event);
+    if (!enabled) {
+      enableIfNeeded(rawX, rawY);
+      if (!enabled) return;
     }
-  }, true);
 
-  window.addEventListener('mousedown', (event) => {
-    if (syntheticDispatch || !isMouseEvent(event)) return;
-    enableIfNeeded(event.clientX, event.clientY);
-    down = { x: event.clientX, y: event.clientY };
-    dragged = false;
-    lastUpWasDrag = false;
-  }, true);
+    const resolved = resolveTarget(rawX, rawY);
+    if (!resolved || resolved.target === event.target) return;
 
-  const isClickGesture = (event: MouseEvent) => {
-    if (!down || dragged) return false;
-    return Math.abs(event.clientX - down.x) <= MOVE_TOLERANCE_PX &&
-      Math.abs(event.clientY - down.y) <= MOVE_TOLERANCE_PX;
+    const clone = createRetargetedEvent(event, resolved.x, resolved.y);
+    if (!clone) return;
+
+    // Элемент под курсором определён неверно: гасим исходное событие, чтобы
+    // оно не сработало на чужом элементе, и отправляем копию в правильный.
+    event.stopImmediatePropagation();
+    if (event.cancelable) event.preventDefault();
+    syntheticEvents.add(clone);
+    resolved.target.dispatchEvent(clone);
   };
 
-  window.addEventListener('pointerup', (event) => {
-    if (syntheticDispatch || !enabled || !isMouseEvent(event)) return;
-    // На TV у элементов (attachActivation) есть свои pointerup/mouseup
-    // обработчики. Для клика гасим их, чтобы старый смещённый элемент не
-    // сработал раньше перенаправленного клика; drag (сдвиг > допуска) не трогаем.
-    if (isClickGesture(event)) event.stopPropagation();
-  }, true);
-
-  window.addEventListener('mouseup', (event) => {
-    if (syntheticDispatch || !isMouseEvent(event)) return;
-    const start = down;
-    down = null;
-    if (!enabled) return;
-    const wasDrag = dragged || !start ||
-      Math.abs(event.clientX - start.x) > MOVE_TOLERANCE_PX ||
-      Math.abs(event.clientY - start.y) > MOVE_TOLERANCE_PX;
-    dragged = false;
-    lastUpWasDrag = wasDrag;
-    if (wasDrag) return;
-    const resolved = elementAt(event.clientX, event.clientY);
-    if (!resolved || !resolved.target) return;
-    // Гасим сырой mouseup: иначе attachActivation на неправильном элементе
-    // успеет открыть/закрыть что-то до того, как придёт исправленный click.
-    event.stopPropagation();
-    clearFallback();
-    const rawX = event.clientX;
-    const rawY = event.clientY;
-    // Обычно сразу после mouseup браузер шлёт click — его перехватит
-    // обработчик ниже. Если старый WebView click не пришлёт, кликнем сами.
-    fallbackTimer = window.setTimeout(() => {
-      fallbackTimer = null;
-      if (!enabled || wasJustSynthesized(rawX, rawY)) return;
-      synthClick(rawX, rawY, event);
-    }, FALLBACK_CLICK_DELAY_MS);
-  }, true);
-
-  window.addEventListener('click', (event) => {
-    if (syntheticDispatch || !enabled || !isMouseEvent(event)) return;
-    // Программные .click() и активация с пульта/клавиатуры (detail = 0)
-    // не являются координатным кликом мыши.
-    if (!event.isTrusted || event.detail === 0) return;
-    clearFallback();
-    const wasDrag = lastUpWasDrag;
-    lastUpWasDrag = false;
-    const rawX = event.clientX;
-    const rawY = event.clientY;
-    const resolved = elementAt(rawX, rawY);
-    if (!resolved || !resolved.target) return;
-    // Всегда заменяем нативный клик синтетическим с исправленными координатами:
-    // так не будет двойного срабатывания и MapLibre получит верные clientX/Y.
-    event.preventDefault();
-    event.stopPropagation();
-    if (wasDrag || wasJustSynthesized(rawX, rawY)) return;
-    synthClick(rawX, rawY, event, resolved.target);
-  }, true);
+  for (const type of HANDLED_TYPES) {
+    window.addEventListener(type, handleEvent, true);
+  }
 }
